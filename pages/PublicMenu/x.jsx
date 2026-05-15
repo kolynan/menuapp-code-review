@@ -4505,85 +4505,6 @@ export default function X() {
     }
   };
 
-
-
-  // Guards
-  if (!partnerParamRaw) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-        <Card className="w-full max-w-md text-center p-6">
-          <p className="text-slate-700 font-medium">{t('error.partner_missing')}</p>
-          <p className="text-slate-500 text-sm mt-2">
-            {t('error.partner_hint')} <span className="font-mono">?partner=&lt;partner_id|slug&gt;</span>
-          </p>
-        </Card>
-      </div>
-    );
-  }
-
-  if (loadingPartner) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <Loader2 className="w-8 h-8 animate-spin" style={{color: '#1A1A1A'}} />
-      </div>
-    );
-  }
-
-  if (partnerError) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-        <Card className="w-full max-w-md text-center p-6">
-          <p className="text-slate-500">{t('error.network_error')}</p>
-          <p className="text-sm text-slate-400 mt-2">{t('error.check_connection')}</p>
-          <Button variant="outline" className="mt-4 min-h-[44px]" onClick={() => refetchPartner()}>
-            {t('common.retry')}
-          </Button>
-        </Card>
-      </div>
-    );
-  }
-
-  if (!partner) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-        <Card className="w-full max-w-md text-center p-6">
-          <p className="text-slate-500">{t('error.partner_not_found')}</p>
-        </Card>
-      </div>
-    );
-  }
-
-  // P1-5: Error UI for failed requests
-  if ((dishesError || categoriesError) && !isRateLimitError(dishesError) && !isRateLimitError(categoriesError)) {
-    return (
-      <ErrorState
-        onRetry={() => window.location.reload()}
-        t={t}
-      />
-    );
-  }
-
-  // Empty state: no content at all
-  if (!loadingDishes && !channels.hasAnyContent) {
-    return (
-      <EmptyMenuState
-        partner={partner}
-        activeContactLinks={activeContactLinks}
-        viewMode={viewMode}
-        enabledLanguages={enabledLanguages}
-        enabledCurrencies={enabledCurrencies}
-        lang={lang}
-        activeCurrency={activeCurrency}
-        onLangChange={handleLangChange}
-        onCurrencyChange={handleCurrencyChange}
-        onContactClick={handleContactClick}
-        isSafeUrl={isSafeUrl}
-        t={t}
-        CURRENCY_SYMBOLS={CURRENCY_SYMBOLS}
-      />
-    );
-  }
-
   const getModeDescription = () => {
     switch (orderMode) {
       case "hall":
@@ -4794,6 +4715,83 @@ export default function X() {
     pointsDiscountAmount,
     isSessionClosed,
   ]);
+
+  // Guards: keep after all hooks to preserve React hook order across loading states.
+  if (!partnerParamRaw) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
+        <Card className="w-full max-w-md text-center p-6">
+          <p className="text-slate-700 font-medium">{t('error.partner_missing')}</p>
+          <p className="text-slate-500 text-sm mt-2">
+            {t('error.partner_hint')} <span className="font-mono">?partner=&lt;partner_id|slug&gt;</span>
+          </p>
+        </Card>
+      </div>
+    );
+  }
+
+  if (loadingPartner) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <Loader2 className="w-8 h-8 animate-spin" style={{color: '#1A1A1A'}} />
+      </div>
+    );
+  }
+
+  if (partnerError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
+        <Card className="w-full max-w-md text-center p-6">
+          <p className="text-slate-500">{t('error.network_error')}</p>
+          <p className="text-sm text-slate-400 mt-2">{t('error.check_connection')}</p>
+          <Button variant="outline" className="mt-4 min-h-[44px]" onClick={() => refetchPartner()}>
+            {t('common.retry')}
+          </Button>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!partner) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
+        <Card className="w-full max-w-md text-center p-6">
+          <p className="text-slate-500">{t('error.partner_not_found')}</p>
+        </Card>
+      </div>
+    );
+  }
+
+  // P1-5: Error UI for failed requests
+  if ((dishesError || categoriesError) && !isRateLimitError(dishesError) && !isRateLimitError(categoriesError)) {
+    return (
+      <ErrorState
+        onRetry={() => window.location.reload()}
+        t={t}
+      />
+    );
+  }
+
+  // Empty state: no content at all
+  if (!loadingDishes && !channels.hasAnyContent) {
+    return (
+      <EmptyMenuState
+        partner={partner}
+        activeContactLinks={activeContactLinks}
+        viewMode={viewMode}
+        enabledLanguages={enabledLanguages}
+        enabledCurrencies={enabledCurrencies}
+        lang={lang}
+        activeCurrency={activeCurrency}
+        onLangChange={handleLangChange}
+        onCurrencyChange={handleCurrencyChange}
+        onContactClick={handleContactClick}
+        isSafeUrl={isSafeUrl}
+        t={t}
+        CURRENCY_SYMBOLS={CURRENCY_SYMBOLS}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 pb-24 font-sans">
