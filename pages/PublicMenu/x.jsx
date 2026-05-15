@@ -3259,6 +3259,7 @@ export default function X() {
   const {
     tableSession,
     setTableSession,
+    isSessionClosed,
     currentGuest,
     setCurrentGuest,
     sessionOrders,
@@ -4071,6 +4072,13 @@ export default function X() {
       if (orderMode === "hall" && isTableVerified) {
         // P0-2: Validate existing session is still valid
         let session = tableSession;
+        if (isSessionClosed) {
+          toast.error(t('error.session_expired'), { id: 'session-err' });
+          submitLockRef.current = false;
+          setIsSubmitting(false);
+          return;
+        }
+
         if (session && isSessionExpired(session)) {
           // Session expired â€" close it in DB and force new one
           try {
@@ -4775,6 +4783,7 @@ export default function X() {
     cartTotalAmount,
     discountAmount,
     pointsDiscountAmount,
+    isSessionClosed,
   }), [
     isSubmitting,
     submitError,
@@ -4783,6 +4792,7 @@ export default function X() {
     cartTotalAmount,
     discountAmount,
     pointsDiscountAmount,
+    isSessionClosed,
   ]);
 
   return (
