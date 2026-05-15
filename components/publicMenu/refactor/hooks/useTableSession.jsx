@@ -287,12 +287,17 @@ export function useTableSession({
                                !savedSession.ended_at &&
                                !isExpired;
 
+              const isClosedOrTerminal = savedSession.status === 'closed' ||
+                                         Boolean(savedSession.closed_at || savedSession.ended_at);
+
               const savedTableId = getLinkId(savedSession.table);
               const savedPartnerId = getLinkId(savedSession.partner);
               const matchesTable = String(savedTableId) === String(currentTableId);
               const matchesPartner = String(savedPartnerId) === String(partner.id);
 
               if (isActive && matchesTable && matchesPartner) {
+                session = savedSession;
+              } else if (isClosedOrTerminal && matchesTable && matchesPartner) {
                 session = savedSession;
               } else if (savedSession.status === 'open' && isExpired) {
                 // P0-1: Close expired session in DB — don't leave stale open sessions
@@ -821,9 +826,13 @@ export function useTableSession({
     return { icon: '🔵', label: t('status.new'), color: '#3b82f6', internal_code: null };
   };
 
+  const isSessionClosed = tableSession?.status === 'closed' ||
+    Boolean(tableSession?.closed_at || tableSession?.ended_at);
+
   return {
     tableSession,
     setTableSession,
+    isSessionClosed,
     currentGuest,
     setCurrentGuest,
     sessionOrders,
