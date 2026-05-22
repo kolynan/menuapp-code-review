@@ -4003,6 +4003,43 @@ export default function StaffOrdersMobile() {
     return groups;
   }, [visibleOrders, tableMap, isKitchen, activeRequests, openSessionByTableId]);
 
+  const closedOrderGroups = useMemo(() => {
+    if (isKitchen || !orders) return [];
+
+    const groups = [];
+    const tableGroups = {};
+    const shiftCutoff = shiftStartTime.getTime();
+
+    orders.forEach((o) => {
+      if (o.status !== 'closed') return;
+      if (o.order_type !== 'hall') return;
+
+      const tableId = getLinkId(o.table);
+      const sessionId = getLinkId(o.table_session);
+      if (!tableId || !sessionId) return;
+
+      const createdAt = safeParseDate(o.created_date).getTime();
+      if (createdAt < shiftCutoff) return;
+
+      const compositeKey = `${tableId}__${sessionId}`;
+      if (!tableGroups[compositeKey]) {
+        tableGroups[compositeKey] = {
+          type: 'table',
+          id: tableId,
+          sessionId,
+          compositeKey,
+          displayName: tableMap[tableId]?.name || '?',
+          orders: [],
+          openSessionId: openSessionByTableId[tableId]?.id || null,
+        };
+        groups.push(tableGroups[compositeKey]);
+      }
+      tableGroups[compositeKey].orders.push(o);
+    });
+
+    return groups;
+  }, [orders, tableMap, shiftStartTime, isKitchen, openSessionByTableId]);
+
   // v2.7.0: Sorted groups by oldest unaccepted order
   const sortedGroups = useMemo(() => {
     if (!orderGroups) return [];
@@ -4047,7 +4084,7 @@ export default function StaffOrdersMobile() {
   const filteredGroups = useMemo(() => {
     if (!orderGroups) return [];
 
-    return orderGroups.filter(group => {
+    const baseGroups = orderGroups.filter(group => {
       if (group.type === 'table') {
         // Б2.1: group belongs to «Активные» ONLY if its sessionId matches the current open session
         const openId = openSessionByTableId[group.id]?.id || null;
@@ -4067,13 +4104,26 @@ export default function StaffOrdersMobile() {
         ? (hasActiveOrder || hasActiveRequest || hasServedButNotClosed)
         : (!hasActiveOrder && !hasActiveRequest && !hasServedButNotClosed);
     });
-  }, [orderGroups, activeTab, getStatusConfig, activeRequests, openSessionByTableId]);
+
+    if (activeTab !== 'completed') return baseGroups;
+
+    const compositeKeys = new Set(baseGroups.map(group => group.compositeKey));
+    const appendedClosedGroups = closedOrderGroups.filter((group) => {
+      if (compositeKeys.has(group.compositeKey)) return false;
+      compositeKeys.add(group.compositeKey);
+      return true;
+    });
+
+    return [...baseGroups, ...appendedClosedGroups];
+  }, [orderGroups, activeTab, getStatusConfig, activeRequests, openSessionByTableId, closedOrderGroups]);
 
   // v2.7.1: Tab counts
   const tabCounts = useMemo(() => {
     if (!orderGroups) return { active: 0, completed: 0 };
 
     let active = 0, completed = 0;
+    const completedCompositeKeys = new Set();
+
     orderGroups.forEach(group => {
       if (group.type === 'table') {
         // Б2.1: group belongs to «Завершённые» if NOT the current open session's group
@@ -4081,6 +4131,7 @@ export default function StaffOrdersMobile() {
         const isCurrentOpenSession = !!openId && group.sessionId === openId;
         if (!isCurrentOpenSession) {
           completed++;
+          completedCompositeKeys.add(group.compositeKey);
           return;
         }
       }
@@ -4093,11 +4144,20 @@ export default function StaffOrdersMobile() {
         const config = getStatusConfig(o);
         return config.isFinishStage && o.status !== 'closed' && o.status !== 'cancelled';
       });
-      if (hasActiveOrder || hasActiveRequest || hasServedButNotClosed) active++; else completed++;
+      if (hasActiveOrder || hasActiveRequest || hasServedButNotClosed) active++; else {
+        completed++;
+        completedCompositeKeys.add(group.compositeKey);
+      }
+    });
+
+    closedOrderGroups.forEach((group) => {
+      if (completedCompositeKeys.has(group.compositeKey)) return;
+      completedCompositeKeys.add(group.compositeKey);
+      completed++;
     });
 
     return { active, completed };
-  }, [orderGroups, getStatusConfig, activeRequests, openSessionByTableId]);
+  }, [orderGroups, getStatusConfig, activeRequests, openSessionByTableId, closedOrderGroups]);
 
   // v2.7.1: Favorites filter
   const finalGroups = useMemo(() => {
