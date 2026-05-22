@@ -7,11 +7,12 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { 
   Shield, LogOut, AlertTriangle, Loader2, ArrowLeft, 
-  ExternalLink, Image, ShoppingCart, Clock, CheckCircle2,
+  ExternalLink, Image, ShoppingCart, Clock,
   Store, RefreshCw
 } from "lucide-react";
 import { toast } from "sonner";
 import { useI18n } from "@/components/i18n";
+import ReadinessBadge from "@/components/adminPartners/ReadinessBadge";
 
 const ADMIN_EMAILS = ["linkgabinfo@gmail.com"];
 
@@ -476,25 +477,6 @@ export default function AdminPartnersPage() {
         </p>
       </div>
     </div>
-  );
-}
-
-// BLOCK 08 — ReadinessBadge Component
-function ReadinessBadge({ value }) {
-  let colorClass = "bg-red-100 text-red-700";
-  if (value >= 100) {
-    colorClass = "bg-green-100 text-green-700";
-  } else if (value >= 66) {
-    colorClass = "bg-yellow-100 text-yellow-700";
-  } else if (value >= 33) {
-    colorClass = "bg-orange-100 text-orange-700";
-  }
-
-  return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${colorClass}`}>
-      {value === 100 && <CheckCircle2 className="h-3 w-3 mr-1" />}
-      {value}%
-    </span>
   );
 }
 
