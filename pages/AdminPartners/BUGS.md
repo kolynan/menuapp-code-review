@@ -21,18 +21,19 @@
 - **Fix:** Added explicit query key filters for all 5 admin query keys: `["admin-partners"]`, `["admin-all-dishes"]`, `["admin-all-orders"]`, `["admin-all-tables"]`, `["admin-all-staff"]`.
 - **Status:** FIXED (S35)
 
+### BUG-AP-005 (P1) — `partner.created_at` wrong field name for Created column
+- **Source:** Correctness reviewer (S35); closure bookkeeping P81 / S688.
+- **Problem:** Line ~439 used `partner.created_at`, but Partner rows expose `created_date`, so the `Создан` column could render `—`.
+- **Fix:** Updated `pages/AdminPartners/adminpartners.jsx` to call `formatDate(partner.created_date)`.
+- **Closure evidence:** Fixed in nested repo commit `e60d52296b9dc0daa3636b893d04410ce122cd3d`; deployed by Arman manual Base44 paste on 2026-05-24; Cowork visual smoke PASS in `outputs/review-results/AdminPartners_BUG_AP_005_Live_Smoke_CW_20260524.md`; observed `Создан` values were Manhatten Restaurant `30.12.25, 17:23` and BurgerHouse `02.12.25, 09:16`. Codex smoke artifact `outputs/review-results/AdminPartners_BUG_AP_005_Live_Smoke_Codex_20260524.md` was BLOCKED but useful for live bundle/data evidence.
+- **Status:** FIXED / CLOSED (2026-05-24)
+
 ## Active Bugs (found by reviewers, not yet fixed)
 
 ### BUG-AP-004 (P1) — Secondary query rate-limits undetectable
 - **Source:** Correctness reviewer (S35)
 - **Problem:** Rate-limit detection effect (line ~114) only watches `partnersError`. If a 429 is returned by the dishes/orders/tables/staff queries, the rate-limit banner is never shown. The secondary query `error` objects are not destructured (only `isError` booleans are). User sees "—" in stats with no recovery UI.
 - **Fix needed:** Destructure `error` from each secondary query, add them to the rate-limit useEffect dependencies.
-- **Status:** ACTIVE
-
-### BUG-AP-005 (P1) — `partner.created_at` likely wrong field name
-- **Source:** Correctness reviewer (S35)
-- **Problem:** Line ~439 uses `partner.created_at` but Base44 entities typically use `created_date`. If the Partner entity follows this convention, the "Создан" column always shows "—".
-- **Fix needed:** Verify Partner schema field name. If `created_date`, update the reference.
 - **Status:** ACTIVE
 
 ### BUG-AP-006 (P1) — i18n violations: hardcoded Russian strings throughout
