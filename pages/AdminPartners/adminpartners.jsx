@@ -442,7 +442,7 @@ export default function AdminPartnersPage() {
                         />
                       </div>
                       <div className="text-center text-sm text-gray-500">
-                        {formatDate(partner.created_at)}
+                        {formatDate(partner.created_date)}
                       </div>
                       <div className="text-center">
                         <StatusToggle 
