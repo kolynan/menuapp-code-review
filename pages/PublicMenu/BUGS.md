@@ -1,13 +1,15 @@
 ---
-version: "42.0"
-updated: "2026-05-05"
-session: 567
+version: "42.2"
+updated: "2026-05-29"
+session: "S699_codex"
 ---
 
 # PublicMenu — Bug Registry
 
 Регистр всех известных багов страницы публичного меню (x.jsx + useTableSession.jsx).
 Цель: не терять контекст, быстро чинить повторные баги, не допускать регрессий.
+
+**S699 Codex 2026-05-29 (#795 stale bug triage):** applied Cowork triage from `outputs/review-results/PM_795_Stale_Bug_Triage_20260529_cw.md` under Arman LOCK `S699-POST-SMOKE-BOOKKEEPING`. PM-052 is pilot-scope-gated, PM-060 reproduced and reclassified P3 cosmetic, PM-061 reclassified P3 defer, PM-062 kept as B44 prompt batch item, and duplicate PM-055 entry removed. Pre-snapshot: `versions/publicmenu-bugs-md/20260529_pre_s699_795_triage_codex.md`.
 
 **S567 (M0505 NS-642-PM triage):** Top-5 pre-2026 stale bugs resolved — BUG-PM-132 ✅ FIXED (code grep verified), BUG-PM-058/059 ❌ WONTFIX (superseded LOCKED 2-mode DECISIONS §7), BUG-PM-056/057 🔵 RE-PRI P1→P3 (B44 cloud component, defer to visual test cycle). Closes Weekly Audit S532 QW3.
 
@@ -16,6 +18,13 @@ session: 567
 ## Active Bugs (не исправлены)
 
 *Остальные active bugs, не охваченные S567 triage. Note: header counts pre-S567 могут быть stale; ground truth — per-bug Статус markers ниже.*
+
+### BUG-PM-151: DrawerContent missing description for DialogContent warning (P3)
+- **Статус:** OPEN — bundle-with-next-PublicMenu-deploy.
+- **Приоритет:** P3 (a11y polish)
+- **Источник:** `pages/PublicMenu/x.jsx` — four `DrawerContent` blocks.
+- **Симптом:** Runtime warning: `Missing Description or aria-describedby for {DialogContent}`.
+- **Фикс:** Add `DrawerDescription` or `aria-describedby` to the affected drawer content blocks during the next PublicMenu bundle.
 
 ### ✅ BUG-PM-132: List mode stepper buttons use w-9 h-9 (36px) instead of w-11 h-11 (44px) (P2) — FIXED S567
 - **Статус:** ✅ FIXED S567 (M0505 NS-642-PM triage) — code grep confirmed ZERO `w-9 h-9` matches in `MenuView.jsx` and 6× `w-11 h-11` on all stepper buttons (lines 156, 168, 178, 234, 246, 256). All 44px touch targets compliant. Bug fixed implicitly during refactor post-S177; FROZEN UX batch 10 lock no longer applicable.
@@ -57,23 +66,29 @@ session: 567
 - **Симптом:** No separate draft-mode vs visit-mode text formats for StickyCartBar.
 
 ### BUG-PM-052: Pickup/delivery checkout drops loyalty UI (P1)
-- **Приоритет:** P1
+- **Приоритет:** P3 (pilot-scope-gated)
 - **Когда:** S150 (Codex review, chain publicmenu-260320-173330)
 - **Файл:** x.jsx / CartView.jsx
 - **Симптом:** Loyalty section not shown in pickup/delivery checkout flow.
 - **Фикс:** Enable loyalty UI for all order modes.
+- **Triage 2026-05-15 (Weekly Audit #769):** open >2 месяца, P1 priority but not blocking current SOM/MenuDishes refactor work. **Recommendation:** verify with Arman whether pickup/delivery flow is in pilot scope — if NO (current state per BACKLOG #734 «no real users / no official release»), reclassify to **P3 Wontfix-until-pilot**. If YES, schedule narrow fix slice. Awaiting Arman decision.
+- **Triage 2026-05-29 (S699 #795):** Cowork classified as post-release / pilot-scope-gated; keep open as P3 unless pickup/delivery enters active pilot scope.
 
-### BUG-PM-060: Section rendering order wrong (P2 — Batch 2)
-- **Приоритет:** P2
+### BUG-PM-060: Section rendering order wrong (P3 cosmetic — Batch 2)
+- **Приоритет:** P3 (cosmetic ordering)
 - **Когда:** S153 (consensus chain publicmenu-260321-093745)
 - **Файл:** CartView.jsx
 - **Симптом:** Sections render out of spec order (sent before draft). Part of drawer restructure (BUG-PM-056).
+- **Triage 2026-05-15 (Weekly Audit #769):** связан с BUG-PM-056 drawer restructure (потенциально уже устарел после R6/CartView refactor). **Recommendation:** при следующем CartView touch — grep `pages/PublicMenu/CartView.jsx` для подтверждения reproducibility. Если воспроизводится — P3 (cosmetic ordering); если нет — close as «superseded by R6 refactor». Awaiting verification.
+- **Triage 2026-05-29 (S699 #795):** reproduced and still relevant in extracted `MyOrdersSection`; sent/history buckets render before the draft cart block. Keep open as P3 cosmetic, not deploy-blocking.
 
-### BUG-PM-061: StickyCartBar missing animations (P2 — Batch 3)
-- **Приоритет:** P2
+### BUG-PM-061: StickyCartBar missing animations (P3 deferred — Batch 3)
+- **Приоритет:** P3 (defer)
 - **Когда:** S153 (consensus chain publicmenu-260321-093745)
 - **Файл:** x.jsx
 - **Симптом:** Missing count bump animation on "+" and soft rise animation on first item.
+- **Triage 2026-05-15 (Weekly Audit #769):** чисто polish-fix, no functional impact. Per BACKLOG #734 «no real users / no official release» — animation polish не блокирует launch-prep. **Recommendation:** reclassify to **P3** (polish-only) and defer until post-pilot UX iteration. No active work needed.
+- **Triage 2026-05-29 (S699 #795):** confirmed P3 defer; no current launch action.
 
 ### BUG-PM-062: CategoryChips ignores activeColor prop — needs B44 prompt (P3)
 - **Приоритет:** P3
@@ -82,6 +97,8 @@ session: 567
 - **Симптом:** Active chip still renders indigo despite `activeColor="#B5543A"` prop passed in x.jsx:3182. CC grep confirmed zero indigo in all page files — issue is inside imported component.
 - **Фикс:** B44 prompt needed to fix CategoryChips component to respect `activeColor` prop. No page-side code fix possible.
 - **Confirmed:** Chain publicmenu-260321-140331 (both CC and Codex agree).
+- **Triage 2026-05-15 (Weekly Audit #769):** P3, требует B44 prompt (Arman action), не блокирует launch-prep. **Recommendation:** keep open as «needs Arman B44 prompt» tag; add to next batch of B44 component prompts (when Arman runs B44 editor session). No automated action available.
+- **Triage 2026-05-29 (S699 #795):** keep open for a future B44 prompt batch; no page-side code fix in this bookkeeping task.
 
 ### BUG-PM-055: Status new/accepted blue→amber debate (suggestion)
 - **Приоритет:** P3 (suggestion — needs Arman decision)
@@ -89,13 +106,8 @@ session: 567
 - **Файл:** x.jsx (OrderStatusBadge, osGetStatusConfig), CartView.jsx (getSafeStatus)
 - **Симптом:** "new" and "accepted" statuses use blue, but STYLE_GUIDE says sent/waiting=amber. Task constraint said "do NOT change status colors."
 - **Фикс:** If Arman decides to align with STYLE_GUIDE, change blue→amber for these intermediate statuses.
-
-### BUG-PM-055: Status new/accepted blue→amber debate (suggestion)
-- **Приоритет:** P3 (suggestion — needs Arman decision)
-- **Когда:** S150 (CC review, chain publicmenu-260320-173330)
-- **Файл:** x.jsx (OrderStatusBadge, osGetStatusConfig), CartView.jsx (getSafeStatus)
-- **Симптом:** "new" and "accepted" statuses use blue, but STYLE_GUIDE says sent/waiting=amber. Task constraint said "do NOT change status colors."
-- **Фикс:** If Arman decides to align with STYLE_GUIDE, change blue→amber for these intermediate statuses.
+- **Triage 2026-05-15 (Weekly Audit #769):** suggestion only, не bug. Open >2 месяца без Arman decision. **Recommendation:** Arman явно скажет «keep blue» или «change to amber» — пока решения нет, закрыть как **P3 Deferred / awaiting decision**. Duplicate entry (lines 86+93) — оставить только первый. NB: вторая копия записи будет удалена в следующем cleanup pass.
+- **Triage 2026-05-29 (S699 #795):** duplicate PM-055 entry removed; surviving item remains P3 Deferred / awaiting Arman color decision.
 
 ### BUG-PM-064: Partner lookup hides backend failures (P1) — FIXED S164 (as PM-070)
 - **Приоритет:** P1 — duplicate of PM-070, fixed in chain publicmenu-260323-112857-466b
