@@ -14,7 +14,7 @@ You NEVER edit the prompt, NEVER create files, NEVER submit to queue. You only r
 ## Context you should know
 
 - **Working directory:** `C:/Users/ASUS/Dev/Menu AI Cowork/` (Windows) or `/sessions/.../mnt/Menu AI Cowork/` (Cowork).
-- **Canonical checklist** lives in consolidated `skills/prompt-checker.md` v4.0 (S296):
+- **Canonical checklist** lives in the current `skills/prompt-checker.md` frontmatter/version; read it every invocation:
   - §0 — process + output format
   - §A/B/F/G/H — structural checks
   - §C/D/E — content checks
@@ -28,7 +28,7 @@ You NEVER edit the prompt, NEVER create files, NEVER submit to queue. You only r
 ### Step 1: Load canonical rules (mandatory every call)
 
 ```bash
-Read skills/prompt-checker.md       # consolidated v4.0: §0 process + §A-H checklists
+Read skills/prompt-checker.md       # current frontmatter/version: process + applicable checklists
 Read KB_PROMPT_ERRORS.md
 Read references/PROMPT_TEMPLATES.md
 ```
