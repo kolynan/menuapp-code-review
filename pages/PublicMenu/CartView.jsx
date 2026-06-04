@@ -8,8 +8,6 @@ import { makeIsCancelledOrder } from "@/components/_shared/orders/makeIsCancelle
 import { mapLegacyStatus } from "@/components/_shared/orderStage";
 // R6-1 Phase B.1 (S615): removed dead isValidEmail import (only consumer was extracted to PostRatingEmailSheet)
 import { isFeatureEnabled } from "@/components/_shared/featureFlags";
-// RF-4 Sub-4 Variant A (S490): payment helper
-import { markOrdersPaid } from "@/components/sessionHelpers";
 // R6-1 Phase B.1 (S615): post-rating email capture sheet — extracted sub-component
 import { PostRatingEmailSheet } from "@/components/publicMenu/refactor/PostRatingEmailSheet";
 import TableCodeGateT1CodexApp03 from "@/components/publicMenu/refactor/TableCodeGateT1CodexApp03";
@@ -149,15 +147,8 @@ export default function CartView({ shell, cart, orders, ratings, loyalty, flow, 
   // CV-46: Track previous group keys for structural change detection
   const prevGroupKeysRef = React.useRef('');
 
-  // ===== RF-4 Sub-4: Payment state (S490 Variant A) =====
-  // guestIdsPaid: Set of guestIds whose orders have been marked paid (optimistic)
-  const [guestIdsPaid, setGuestIdsPaid] = React.useState(new Set());
-  // payingGuestId: guestId currently in-flight (null = none)
-  const [payingGuestId, setPayingGuestId] = React.useState(null);
-  // payingAll: true while «Все оплачено» batch is in-flight
-  const [payingAll, setPayingAll] = React.useState(false);
-
-  // RF-4 Sub-4: payment handlers defined below after tr + ordersByGuestId (see "PAYMENT HANDLERS" marker)
+  // ===== Payment state (S710 #828 Step 2) =====
+  // Guest-side payment completion is read-only; StaffOrdersMobile owns mark-paid writes.
 
   const [showRewardEmailForm, setShowRewardEmailForm] = React.useState(false);
   // R6-1 Phase B.1 (S615): rewardEmail / rewardEmailSubmitting moved into PostRatingEmailSheet sub-component (lift state)
@@ -491,9 +482,8 @@ export default function CartView({ shell, cart, orders, ratings, loyalty, flow, 
 
   const showTableOrdersSection = otherGuestIdsFromOrders.length > 0;
 
-  // RF-4 Sub-4 hotfix (S492): derive paid state from server orders.payment_status
-  // Placed BEFORE payment handlers so effectivePaidGuestIds is in scope for useCallback deps.
-  // Page reload safe: guestIdsPaid (optimistic) ∪ persistedPaidGuestIds (server-confirmed)
+  // Payment state is read-only on the guest side (S710 #828 Step 2).
+  // StaffOrdersMobile owns payment completion; PublicMenu reflects server orders.payment_status.
   const persistedPaidGuestIds = React.useMemo(() => {
     const s = new Set();
     if (!ordersByGuestId) return s;
@@ -509,67 +499,7 @@ export default function CartView({ shell, cart, orders, ratings, loyalty, flow, 
     return s;
   }, [ordersByGuestId, isCancelledOrder]);
 
-  // Union: optimistic (in-flight) ∪ persisted (server-confirmed) = effective paid state
-  const effectivePaidGuestIds = React.useMemo(() => {
-    const s = new Set(persistedPaidGuestIds);
-    guestIdsPaid.forEach(g => s.add(g));
-    return s;
-  }, [persistedPaidGuestIds, guestIdsPaid]);
-
-  // ===== PAYMENT HANDLERS (RF-4 Sub-4 Variant A, S490) =====
-  // Defined here so tr + ordersByGuestId are in scope.
-
-  const handlePayGuest = React.useCallback(async (guestId, orderIds) => {
-    if (!orderIds || orderIds.length === 0) return;
-    // Optimistic: mark paid immediately
-    setPayingGuestId(guestId);
-    setGuestIdsPaid(prev => { const s = new Set(prev); s.add(guestId); return s; });
-    try {
-      const { failed } = await markOrdersPaid(orderIds);
-      if (failed.length > 0) {
-        // Partial failure → rollback + notify
-        setGuestIdsPaid(prev => { const s = new Set(prev); s.delete(guestId); return s; });
-        if (toast) toast({ title: tr('cart.payment.toast.partialFail', 'Не все заказы отмечены, повторите'), variant: 'destructive' });
-      }
-    } catch {
-      setGuestIdsPaid(prev => { const s = new Set(prev); s.delete(guestId); return s; });
-      if (toast) toast({ title: tr('cart.payment.toast.error', 'Ошибка оплаты, повторите'), variant: 'destructive' });
-    } finally {
-      setPayingGuestId(null);
-    }
-  }, [toast]);
-
-  const handlePayAll = React.useCallback(async () => {
-    const allUnpaidIds = [];
-    const allGuestIds = [];
-    ordersByGuestId.forEach((orders, gid) => {
-      const unpaid = orders.filter(o =>
-        o.payment_status !== 'paid' &&
-        !isCancelledOrder(o) &&
-        !effectivePaidGuestIds.has(gid) // P1#2 chain — effectivePaidGuestIds
-      );
-      if (unpaid.length > 0) {
-        allUnpaidIds.push(...unpaid.map(o => o.id));
-        allGuestIds.push(gid);
-      }
-    });
-    if (allUnpaidIds.length === 0) return;
-    setPayingAll(true);
-    // Optimistic: mark all guests paid immediately
-    setGuestIdsPaid(prev => { const s = new Set(prev); allGuestIds.forEach(g => s.add(g)); return s; });
-    try {
-      const { failed } = await markOrdersPaid(allUnpaidIds);
-      if (failed.length > 0) {
-        setGuestIdsPaid(prev => { const s = new Set(prev); allGuestIds.forEach(g => s.delete(g)); return s; });
-        if (toast) toast({ title: tr('cart.payment.toast.partialFail', 'Не все заказы отмечены, повторите'), variant: 'destructive' });
-      }
-    } catch {
-      setGuestIdsPaid(prev => { const s = new Set(prev); allGuestIds.forEach(g => s.delete(g)); return s; });
-      if (toast) toast({ title: tr('cart.payment.toast.error', 'Ошибка оплаты, повторите'), variant: 'destructive' });
-    } finally {
-      setPayingAll(false);
-    }
-  }, [ordersByGuestId, effectivePaidGuestIds, isCancelledOrder, toast]);
+  const effectivePaidGuestIds = persistedPaidGuestIds;
 
   // All guests paid? (for «Все оплачено» state display)
   // RF-4 Sub-4 hotfix (S492): only consider guests with at least 1 payable order
@@ -801,14 +731,10 @@ export default function CartView({ shell, cart, orders, ratings, loyalty, flow, 
         getSafeStatus={getSafeStatus}
         getOrderStatus={getOrderStatus}
         effectivePaidGuestIds={effectivePaidGuestIds}
-        payingGuestId={payingGuestId}
-        payingAll={payingAll}
-        handlePayGuest={handlePayGuest}
         otherGuestIdsFromOrders={otherGuestIdsFromOrders}
         sessionItems={sessionItems}
         sessionOrders={sessionOrders}
         tr={tr}
-        handlePayAll={handlePayAll}
         allGuestsPaid={allGuestsPaid}
         renderedTableTotal={renderedTableTotal}
       />
@@ -837,6 +763,7 @@ export default function CartView({ shell, cart, orders, ratings, loyalty, flow, 
         renderBucketOrders={renderBucketOrders}
         formatPrice={formatPrice}
         updateQuantity={updateQuantity}
+        isSessionClosed={isSessionClosed}
         loyaltyPanel={
           <LoyaltyPanel
             show={isFeatureEnabled(partner, 'loyalty') && earnedPoints > 0}

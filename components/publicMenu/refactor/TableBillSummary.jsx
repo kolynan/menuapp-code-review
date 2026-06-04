@@ -1,6 +1,5 @@
 import React from "react";
-import { CheckCircle2, Loader2, ShoppingBag } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { CheckCircle2, ShoppingBag } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { mapLegacyStatus } from "@/components/_shared/orderStage";
 
@@ -16,18 +15,35 @@ export default function TableBillSummary({
   getSafeStatus,
   getOrderStatus,
   effectivePaidGuestIds,
-  payingGuestId,
-  payingAll,
-  handlePayGuest,
   otherGuestIdsFromOrders,
   sessionItems,
   sessionOrders,
   tr,
-  handlePayAll,
   allGuestsPaid,
   renderedTableTotal,
 }) {
   if (!showTableOrdersSection || cartTab !== "table") return null;
+
+  const formatAmount = (amount) =>
+    formatPrice(parseFloat(Number(amount || 0).toFixed(2)));
+  const isPaidOrder = (order) => order?.payment_status === "paid";
+  const getOrdersTotal = (orders) =>
+    orders.reduce((sum, order) => sum + (Number(order.total_amount) || 0), 0);
+  const getPaymentAmounts = (orders) => {
+    const payableOrders = orders.filter((order) => !isCancelledOrder(order));
+    const paid = getOrdersTotal(payableOrders.filter(isPaidOrder));
+    const due = getOrdersTotal(
+      payableOrders.filter((order) => !isPaidOrder(order)),
+    );
+
+    return {
+      total: paid + due,
+      paid,
+      due,
+      hasMixed: paid > 0 && due > 0,
+    };
+  };
+  const tablePayment = getPaymentAmounts(sessionOrders || []);
 
   const myOrders = myGuestId
     ? (ordersByGuestId.get(myGuestId) || []).filter(
@@ -40,10 +56,7 @@ export default function TableBillSummary({
       {myGuestId &&
         myOrders.length > 0 &&
         (() => {
-          const selfTotal = myOrders.reduce(
-            (sum, order) => sum + (Number(order.total_amount) || 0),
-            0,
-          );
+          const selfPayment = getPaymentAmounts(myOrders);
           return (
             <Card className="mb-4">
               <CardContent className="p-4">
@@ -56,7 +69,7 @@ export default function TableBillSummary({
                     </span>
                   </div>
                   <span className="font-bold text-slate-700">
-                    {formatPrice(parseFloat(selfTotal.toFixed(2)))}
+                    {formatAmount(selfPayment.total)}
                   </span>
                 </div>
                 <div className="pl-2 border-l-2 border-slate-200 space-y-1">
@@ -123,28 +136,16 @@ export default function TableBillSummary({
                     {tr("cart.payment.cta.paid_badge", "✓ Оплачено")}
                   </div>
                 ) : (
-                  <Button
-                    size="sm"
-                    disabled={payingGuestId === myGuestId || payingAll}
-                    onClick={() =>
-                      handlePayGuest(
-                        myGuestId,
-                        myOrders
-                          .filter(
-                            (order) =>
-                              order.payment_status !== "paid" &&
-                              !isCancelledOrder(order),
-                          )
-                          .map((order) => order.id),
-                      )
-                    }
-                    className="mt-3 w-full bg-green-600 hover:bg-green-700 text-white"
-                  >
-                    {payingGuestId === myGuestId ? (
-                      <Loader2 className="w-4 h-4 animate-spin mr-2 inline" />
-                    ) : null}
-                    {tr("cart.payment.cta.pay", "Оплачено")}
-                  </Button>
+                  <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-center text-sm font-medium text-amber-700">
+                    {tr("cart.payment.status.amount_due", "К оплате")}:{" "}
+                    {formatAmount(selfPayment.due)}
+                    {selfPayment.hasMixed && (
+                      <div className="mt-1 text-xs font-semibold text-slate-500">
+                        {tr("cart.payment.status.amount_paid", "Оплачено")}:{" "}
+                        {formatAmount(selfPayment.paid)}
+                      </div>
+                    )}
+                  </div>
                 )}
               </CardContent>
             </Card>
@@ -153,13 +154,7 @@ export default function TableBillSummary({
 
       {otherGuestIdsFromOrders.map((gid) => {
         const guestOrders = ordersByGuestId.get(gid) || [];
-        const guestTotal = guestOrders.reduce(
-          (sum, order) =>
-            isCancelledOrder(order)
-              ? sum
-              : sum + (Number(order.total_amount) || 0),
-          0,
-        );
+        const guestPayment = getPaymentAmounts(guestOrders);
 
         return (
           <Card key={gid} className="mb-4">
@@ -175,7 +170,7 @@ export default function TableBillSummary({
                     </span>
                   ) : (
                     <span className="font-bold text-slate-600">
-                      {formatPrice(parseFloat(Number(guestTotal).toFixed(2)))}
+                      {formatAmount(guestPayment.total)}
                     </span>
                   )}
                 </div>
@@ -248,26 +243,16 @@ export default function TableBillSummary({
                   {tr("cart.payment.cta.paid_badge", "✓ Оплачено")}
                 </div>
               ) : (
-                <Button
-                  size="sm"
-                  disabled={payingGuestId === gid || payingAll}
-                  onClick={() => {
-                    const unpaidIds = guestOrders
-                      .filter(
-                        (order) =>
-                          order.payment_status !== "paid" &&
-                          !isCancelledOrder(order),
-                      )
-                      .map((order) => order.id);
-                    handlePayGuest(gid, unpaidIds);
-                  }}
-                  className="mt-3 w-full bg-green-600 hover:bg-green-700 text-white"
-                >
-                  {payingGuestId === gid ? (
-                    <Loader2 className="w-4 h-4 animate-spin mr-2 inline" />
-                  ) : null}
-                  {tr("cart.payment.cta.pay", "Оплачено")}
-                </Button>
+                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-center text-sm font-medium text-amber-700">
+                  {tr("cart.payment.status.amount_due", "К оплате")}:{" "}
+                  {formatAmount(guestPayment.due)}
+                  {guestPayment.hasMixed && (
+                    <div className="mt-1 text-xs font-semibold text-slate-500">
+                      {tr("cart.payment.status.amount_paid", "Оплачено")}:{" "}
+                      {formatAmount(guestPayment.paid)}
+                    </div>
+                  )}
+                </div>
               )}
             </CardContent>
           </Card>
@@ -275,25 +260,25 @@ export default function TableBillSummary({
       })}
 
       {!allGuestsPaid && (
-        <Button
-          size="sm"
-          disabled={payingAll}
-          onClick={handlePayAll}
-          className="w-full mb-4 bg-green-600 hover:bg-green-700 text-white"
-        >
-          {payingAll ? (
-            <Loader2 className="w-4 h-4 animate-spin mr-2 inline" />
-          ) : null}
-          {tr("cart.payment.cta.all_pay", "Все оплачено")} ·{" "}
-          {formatPrice(parseFloat(renderedTableTotal.toFixed(2)))}
-        </Button>
+        <div className="w-full mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-center">
+          <div className="text-amber-700 font-medium text-sm">
+            {tr("cart.payment.status.table_amount_due", "Итого к оплате")}:{" "}
+            {formatAmount(tablePayment.due)}
+            {tablePayment.hasMixed && (
+              <div className="mt-1 text-xs font-semibold text-slate-500">
+                {tr("cart.payment.status.amount_paid", "Оплачено")}:{" "}
+                {formatAmount(tablePayment.paid)}
+              </div>
+            )}
+          </div>
+        </div>
       )}
       {allGuestsPaid && (
         <div className="w-full mb-4 p-3 rounded-lg bg-green-50 border border-green-200 text-center">
           <div className="flex items-center justify-center gap-2 text-green-700 font-medium text-sm">
             <CheckCircle2 className="w-5 h-5" />{" "}
             {tr("cart.payment.cta.all_pay", "Все оплачено")} ·{" "}
-            {formatPrice(parseFloat(renderedTableTotal.toFixed(2)))}
+            {formatAmount(renderedTableTotal)}
           </div>
           <p className="text-xs text-green-600 mt-1">
             {tr(

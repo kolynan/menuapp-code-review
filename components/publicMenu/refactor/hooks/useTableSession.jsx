@@ -13,9 +13,16 @@ const TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
 
 // BUG-PM-004: TTL for optimistic data before server confirms
 const OPTIMISTIC_TTL_MS = 30000; // 30 seconds
+const RESTORE_RETRY_DELAYS_MS = [600, 1500, 3000];
+const RESTORE_MAX_ATTEMPTS = RESTORE_RETRY_DELAYS_MS.length + 1;
 
 // FIX-260131-06: Normalize guest id (support both id and _id)
 const normalizeGuestId = (g) => String(g?.id ?? g?._id ?? "");
+
+const formatRestoreError = (err) => {
+  if (!err) return null;
+  return err?.message ? String(err.message) : String(err);
+};
 
 // FIX-260131-07: Get menu_guest_code from localStorage
 const getMenuGuestCode = () => {
@@ -206,6 +213,13 @@ export function useTableSession({
   const [sessionOrders, setSessionOrders] = useState([]);
   const [sessionGuests, setSessionGuests] = useState([]);
   const [sessionItems, setSessionItems] = useState([]);
+  const [sessionRestoreState, setSessionRestoreState] = useState({
+    isRestoring: false,
+    hasSavedRestoreData: false,
+    attempts: 0,
+    completed: false,
+    lastError: null,
+  });
 
   // Refs
   const sessionIdRef = useRef(null);
@@ -214,6 +228,8 @@ export function useTableSession({
   const sessionOrdersErrRef = useRef(null);
   const isLoadingSessionRef = useRef(false);
   const didAttemptRestoreRef = useRef(false);
+  const restoreAttemptCountRef = useRef(0);
+  const restoreRetryTimerRef = useRef(null);
 
   // Reset session state when table changes (prevents data leaking between tables)
   useEffect(() => {
@@ -236,6 +252,18 @@ export function useTableSession({
       sessionIdRef.current = null;
       currentGuestIdRef.current = null;
       didAttemptRestoreRef.current = false;
+      restoreAttemptCountRef.current = 0;
+      if (restoreRetryTimerRef.current) {
+        clearTimeout(restoreRetryTimerRef.current);
+        restoreRetryTimerRef.current = null;
+      }
+      setSessionRestoreState({
+        isRestoring: false,
+        hasSavedRestoreData: false,
+        attempts: 0,
+        completed: false,
+        lastError: null,
+      });
     }
 
     // Update ref for next render
@@ -267,11 +295,67 @@ export function useTableSession({
     if (didAttemptRestoreRef.current) return;
 
     let cancelled = false;
+    didAttemptRestoreRef.current = true;
+
+    const initialSavedSessionId = getSavedSessionId(partner.id, currentTableId);
+    const initialSessionSavedGuestId = initialSavedSessionId
+      ? readGuestIdFromKey(getGuestStorageKeyBySession(partner.id, initialSavedSessionId))
+      : null;
+    const initialTableSavedGuestId = readGuestIdFromKey(getGuestStorageKeyByTable(partner.id, currentTableId));
+    const initialLegacySavedGuestId = readGuestIdFromKey(getGuestStorageKeyLegacy(partner.id, currentTableId));
+    const hasSavedRestoreData = Boolean(
+      initialSavedSessionId ||
+      initialSessionSavedGuestId ||
+      initialTableSavedGuestId ||
+      initialLegacySavedGuestId
+    );
+
+    const finishRestore = (patch = {}) => {
+      if (cancelled) return;
+      setSessionRestoreState(prev => ({
+        ...prev,
+        isRestoring: false,
+        completed: true,
+        ...patch,
+      }));
+    };
+
+    const scheduleRestoreRetry = (err = null) => {
+      if (cancelled || !hasSavedRestoreData) return false;
+      if (restoreAttemptCountRef.current >= RESTORE_MAX_ATTEMPTS) return false;
+
+      const delay = RESTORE_RETRY_DELAYS_MS[restoreAttemptCountRef.current - 1] ?? RESTORE_RETRY_DELAYS_MS[RESTORE_RETRY_DELAYS_MS.length - 1];
+      restoreRetryTimerRef.current = setTimeout(() => {
+        restoreRetryTimerRef.current = null;
+        restoreSession();
+      }, delay);
+
+      setSessionRestoreState(prev => ({
+        ...prev,
+        isRestoring: true,
+        hasSavedRestoreData,
+        attempts: restoreAttemptCountRef.current,
+        completed: false,
+        lastError: formatRestoreError(err),
+      }));
+      return true;
+    };
 
     async function restoreSession() {
+      const attemptNumber = restoreAttemptCountRef.current + 1;
+      restoreAttemptCountRef.current = attemptNumber;
+      setSessionRestoreState(prev => ({
+        ...prev,
+        isRestoring: true,
+        hasSavedRestoreData,
+        attempts: attemptNumber,
+        completed: false,
+        lastError: null,
+      }));
+
       try {
-        didAttemptRestoreRef.current = true;
         let session = null;
+        let restoreErr = null;
 
         // STEP 1: Try restore session from storage
         const savedSessionId = getSavedSessionId(partner.id, currentTableId);
@@ -306,35 +390,45 @@ export function useTableSession({
               }
             }
           } catch (err) {
+            restoreErr = err;
             // Fall through to STEP 2
           }
         }
 
         // STEP 2: If no valid saved session, search for active session
         if (!session) {
-          const sessions = await base44.entities.TableSession.filter({
-            partner: partner.id,
-            table: currentTableId,
-            status: 'open'
-          });
+          try {
+            const sessions = await base44.entities.TableSession.filter({
+              partner: partner.id,
+              table: currentTableId,
+              status: 'open'
+            });
 
-          if (sessions?.length) {
-            const sortedSessions = [...sessions].sort((a, b) =>
-              new Date(b.opened_at || b.created_at) - new Date(a.opened_at || a.created_at)
-            );
+            if (sessions?.length) {
+              const sortedSessions = [...sessions].sort((a, b) =>
+                new Date(b.opened_at || b.created_at) - new Date(a.opened_at || a.created_at)
+              );
 
-            // P0-1: Close all expired sessions, use the first non-expired one
-            for (const s of sortedSessions) {
-              if (isSessionExpired(s)) {
-                await closeExpiredSessionInDB(s.id);
-              } else if (!session) {
-                session = s;
+              // P0-1: Close all expired sessions, use the first non-expired one
+              for (const s of sortedSessions) {
+                if (isSessionExpired(s)) {
+                  await closeExpiredSessionInDB(s.id);
+                } else if (!session) {
+                  session = s;
+                }
               }
             }
+          } catch (err) {
+            restoreErr = err;
           }
         }
 
-        if (cancelled || !session) return;
+        if (cancelled) return;
+        if (!session) {
+          if (scheduleRestoreRetry(restoreErr)) return;
+          finishRestore({ lastError: formatRestoreError(restoreErr) });
+          return;
+        }
 
         // STEP 3: Persist sessionId for future restores
         saveSessionId(partner.id, currentTableId, session.id);
@@ -360,6 +454,12 @@ export function useTableSession({
         const sessionSavedGuestId = readGuestIdFromKey(sessionKey);
         const tableSavedGuestId = readGuestIdFromKey(tableKey);
         const legacySavedGuestId = readGuestIdFromKey(legacyKey);
+        const hasSavedGuestIdentity = Boolean(
+          sessionSavedGuestId ||
+          tableSavedGuestId ||
+          legacySavedGuestId ||
+          getMenuGuestCode()
+        );
 
         // A) Try session-key guestId first
         if (!guest && sessionSavedGuestId && guests?.length) {
@@ -439,6 +539,8 @@ export function useTableSession({
           }
         }
 
+        if (!guest && hasSavedGuestIdentity && scheduleRestoreRetry()) return;
+
         // STEP 6: Set guest and SYNC both keys
         if (cancelled) return;
         if (guest) {
@@ -451,6 +553,13 @@ export function useTableSession({
         // STEP 7: Load orders and items
         const orders = await getSessionOrders(session.id);
         if (cancelled) return;
+
+        const shouldRetryEmptyOrders = hasSavedRestoreData &&
+          hasSavedGuestIdentity &&
+          guest &&
+          (!orders || orders.length === 0);
+        if (shouldRetryEmptyOrders && scheduleRestoreRetry()) return;
+
         setSessionOrders(orders || []);
 
         if (orders && orders.length > 0) {
@@ -481,14 +590,23 @@ export function useTableSession({
           if (!cancelled) setSessionItems(items);
         }
 
+        finishRestore({ lastError: null });
+
       } catch (err) {
-        // Do NOT reset didAttemptRestoreRef — prevents infinite retry on persistent errors
+        if (scheduleRestoreRetry(err)) return;
+        finishRestore({ lastError: formatRestoreError(err) });
       }
     }
 
     restoreSession();
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      if (restoreRetryTimerRef.current) {
+        clearTimeout(restoreRetryTimerRef.current);
+        restoreRetryTimerRef.current = null;
+      }
+    };
   }, [isHallMode, isTableVerified, currentTableId, partner?.id]);
 
   // ============================================================
@@ -851,6 +969,11 @@ export function useTableSession({
     stagesMap,
     getOrderStatus,
     saveGuestId,
+    isRestoringSession: sessionRestoreState.isRestoring,
+    hasSavedRestoreData: sessionRestoreState.hasSavedRestoreData,
+    sessionRestoreCompleted: sessionRestoreState.completed,
+    sessionRestoreAttempts: sessionRestoreState.attempts,
+    sessionRestoreError: sessionRestoreState.lastError,
     sessionIdRef,
     currentGuestIdRef,
   };

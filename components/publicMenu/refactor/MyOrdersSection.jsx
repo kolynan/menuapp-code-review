@@ -26,6 +26,7 @@ export default function MyOrdersSection({
   renderBucketOrders,
   formatPrice,
   updateQuantity,
+  isSessionClosed = false,
   loyaltyPanel,
 }) {
   if (showTableOrdersSection && cartTab !== "my") return null;
@@ -190,11 +191,23 @@ export default function MyOrdersSection({
               </h2>
             </div>
 
+            {/* BACKLOG #817: when waiter closes the table the local unsent cart cannot
+                be sent. Items are kept visible as the guest's intent record, but marked
+                non-sendable. +/- controls are hidden (#816). */}
+            {isSessionClosed && (
+              <div className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                {tr(
+                  "cart.unsent.session_closed",
+                  "Сессия закрыта — эти блюда не отправлены. Отсканируйте QR-код снова, чтобы оформить новый заказ.",
+                )}
+              </div>
+            )}
+
             <div className="space-y-2">
               {cart.map((item) => (
                 <div
                   key={item.dishId}
-                  className="flex items-center justify-between py-2 border-b last:border-0"
+                  className={`flex items-center justify-between py-2 border-b last:border-0 ${isSessionClosed ? "opacity-60" : ""}`}
                 >
                   <div className="flex-1">
                     <div className="font-medium text-slate-900">
@@ -212,25 +225,27 @@ export default function MyOrdersSection({
                         parseFloat((item.price * item.quantity).toFixed(2)),
                       )}
                     </span>
-                    <div className="flex items-center bg-slate-100 rounded-lg p-0.5">
-                      <button
-                        onClick={() => updateQuantity(item.dishId, -1)}
-                        className="w-8 h-8 flex items-center justify-center rounded-md hover:bg-white transition-colors"
-                        aria-label={tr("menu.remove", "Убрать")}
-                      >
-                        <Minus className="w-3.5 h-3.5 text-slate-600" />
-                      </button>
-                      <span className="mx-1.5 text-sm font-semibold text-slate-900 min-w-[20px] text-center">
-                        {item.quantity}
-                      </span>
-                      <button
-                        onClick={() => updateQuantity(item.dishId, 1)}
-                        className="w-8 h-8 flex items-center justify-center rounded-md hover:bg-white transition-colors"
-                        aria-label={tr("menu.add", "Добавить")}
-                      >
-                        <Plus className="w-3.5 h-3.5 text-slate-600" />
-                      </button>
-                    </div>
+                    {!isSessionClosed && (
+                      <div className="flex items-center bg-slate-100 rounded-lg p-0.5">
+                        <button
+                          onClick={() => updateQuantity(item.dishId, -1)}
+                          className="w-8 h-8 flex items-center justify-center rounded-md hover:bg-white transition-colors"
+                          aria-label={tr("menu.remove", "Убрать")}
+                        >
+                          <Minus className="w-3.5 h-3.5 text-slate-600" />
+                        </button>
+                        <span className="mx-1.5 text-sm font-semibold text-slate-900 min-w-[20px] text-center">
+                          {item.quantity}
+                        </span>
+                        <button
+                          onClick={() => updateQuantity(item.dishId, 1)}
+                          className="w-8 h-8 flex items-center justify-center rounded-md hover:bg-white transition-colors"
+                          aria-label={tr("menu.add", "Добавить")}
+                        >
+                          <Plus className="w-3.5 h-3.5 text-slate-600" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}

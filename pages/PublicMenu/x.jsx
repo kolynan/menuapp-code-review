@@ -3278,6 +3278,8 @@ export default function X() {
     stagesMap,
     getOrderStatus,
     saveGuestId,
+    isRestoringSession,
+    sessionRestoreCompleted,
     sessionIdRef,
     currentGuestIdRef,
   } = useTableSession({
@@ -3371,15 +3373,21 @@ export default function X() {
   // Ð­Ñ‚Ð¾ Ñ€ÐµÑˆÐ°ÐµÑ‚ Ð¿Ñ€Ð¾Ð±Ð»ÐµÐ¼Ñƒ F5 â€" Ð½Ðµ Ð½ÑƒÐ¶Ð½Ð¾ Ð¶Ð´Ð°Ñ‚ÑŒ Ð²Ð¾ÑÑÑ‚Ð°Ð½Ð¾Ð²Ð»ÐµÐ½Ð¸Ñ session/orders
   const showCartButton = isHallMode && (isTableVerified || (cartItems?.length || 0) > 0);
 
-  // After F5, table is verified from localStorage but session data is still loading from server
-  // Time-bounded: after 3s assume no session exists (prevents permanent "loading" for new visits)
+  // After F5, table is verified from localStorage while saved session/guest data may still be restoring.
+  // The hook owns saved-session retries; this timeout only covers fresh visits with no restored session.
   const [sessionCheckTimedOut, setSessionCheckTimedOut] = useState(false);
   useEffect(() => {
-    if (!isTableVerified || tableSession) return;
+    setSessionCheckTimedOut(false);
+  }, [currentTableId, isTableVerified]);
+  useEffect(() => {
+    if (!isTableVerified || tableSession || isRestoringSession || sessionRestoreCompleted) return;
     const timer = setTimeout(() => setSessionCheckTimedOut(true), 3000);
     return () => clearTimeout(timer);
-  }, [isTableVerified, tableSession]);
-  const isSessionLoading = isTableVerified && !tableSession && !sessionCheckTimedOut;
+  }, [isTableVerified, tableSession, isRestoringSession, sessionRestoreCompleted]);
+  const isSessionLoading = isTableVerified && (
+    isRestoringSession ||
+    (!tableSession && !sessionRestoreCompleted && !sessionCheckTimedOut)
+  );
 
   // Just-in-time: close the confirmation sheet as soon as verification succeeds.
   // Submit continuation below still waits for session readiness to avoid a retry-state race.
@@ -3395,15 +3403,15 @@ export default function X() {
     // CV-BUG-18 S496-v2: pendingSubmitRef is set only by an explicit Send tap,
     // so dismissing the sheet without verification cannot trigger a phantom submit.
     // The sheet may already be closed by the success-close effect above.
-    // CV-BUG-19 S498 #589: also gate on (tableSession?.id || sessionCheckTimedOut) so auto-submit
+    // CV-BUG-19 S498 #589: also gate on restore completion so auto-submit
     // does not race the session-load (smoke 3 in S497 saw red retry CTA leak when session was
-    // still loading). When no session exists, sessionCheckTimedOut flips to true after 3s
-    // (see useEffect at line ~3374) and submission proceeds via the new-session path.
+    // still loading). When no session exists, restore completion or the fresh-visit timeout
+    // lets submission proceed via the new-session path.
     if (
       pendingSubmitRef.current &&
       isTableVerified &&
       currentTableId &&
-      (tableSession?.id || sessionCheckTimedOut)
+      (tableSession?.id || sessionRestoreCompleted || sessionCheckTimedOut)
     ) {
       pendingSubmitRef.current = false;
       // Slight delay to let state propagate
@@ -3413,7 +3421,7 @@ export default function X() {
     return () => {
       if (autoSubmitTimerRef.current) clearTimeout(autoSubmitTimerRef.current);
     };
-  }, [isTableVerified, currentTableId, tableSession?.id, sessionCheckTimedOut]);
+  }, [isTableVerified, currentTableId, tableSession?.id, sessionRestoreCompleted, sessionCheckTimedOut]);
 
   // PM-128: Deferred pushOverlay for table confirm drawer â€" avoids disrupting vaul animation
   useEffect(() => {
@@ -3431,7 +3439,9 @@ export default function X() {
         ? "myBill"
         : (sessionOrders?.length || 0) > 0
           ? "tableOrders"
-          : "cartEmpty";
+          : isSessionLoading
+            ? "restoring"
+            : "cartEmpty";
 
   // Hall StickyBar label: Ñ‚ÐµÐºÑÑ‚ ÐºÐ½Ð¾Ð¿ÐºÐ¸
   const hallStickyButtonLabel =
@@ -3439,11 +3449,11 @@ export default function X() {
       ? tr("cart.checkout", "Checkout")
       : hallStickyMode === "myBill"
         ? tr("cart.my_bill", "My bill")
-        : hallStickyMode === "tableOrders"
-          ? tr("cart.table_orders", "Table orders")
-          : isSessionLoading
-            ? tr("common.loading", "Loading...")
-            : tr("cart.view", "Open");
+      : hallStickyMode === "tableOrders"
+        ? tr("cart.table_orders", "Table orders")
+        : hallStickyMode === "restoring"
+          ? tr("common.loading", "Loading...")
+          : tr("cart.view", "Open");
 
   // Hall StickyBar: Ð·Ð°Ð³Ð¾Ð»Ð¾Ð²Ð¾Ðº (Ð´Ð»Ñ Ñ€ÐµÐ¶Ð¸Ð¼Ð¾Ð² Ð±ÐµÐ· ÐºÐ¾Ñ€Ð·Ð¸Ð½Ñ‹)
   const hallStickyModeLabel =
@@ -3451,6 +3461,8 @@ export default function X() {
       ? tr("cart.my_bill", "My bill")
       : hallStickyMode === "tableOrders"
         ? tr("cart.table_orders", "Table orders")
+        : hallStickyMode === "restoring"
+          ? tr("common.loading", "Loading...")
         : tr("cart.your_orders", "Your orders");
 
   // Hall StickyBar: ÑÑƒÐ¼Ð¼Ð° Ð´Ð»Ñ Ð¿Ð¾ÐºÐ°Ð·Ð°
@@ -3466,8 +3478,9 @@ export default function X() {
 
   // Hall StickyBar: loading state
   const hallStickyIsLoadingBill = 
-    (hallStickyMode === "myBill" || hallStickyMode === "tableOrders") && 
-    (sessionItems.length === 0 && sessionOrders.length > 0);
+    hallStickyMode === "restoring" ||
+    ((hallStickyMode === "myBill" || hallStickyMode === "tableOrders") &&
+      (sessionItems.length === 0 && sessionOrders.length > 0));
 
   // Generate guest code for Hall mode (if enabled)
   useEffect(() => {
@@ -4820,6 +4833,25 @@ export default function X() {
         />
       )}
 
+      {view === "menu" && isHallMode && isSessionClosed && (
+        <div className="px-4 pt-3">
+          <div className="mx-auto max-w-md rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-amber-500 mt-0.5 flex-shrink-0" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold text-amber-800">
+                {tr("cart.session_closed.title", "Стол закрыт")}
+              </p>
+              <p className="mt-0.5 text-xs text-amber-700">
+                {tr(
+                  "cart.session_closed.body",
+                  "Официант завершил сессию. Пожалуйста, отсканируйте QR-код ещё раз чтобы сделать новый заказ."
+                )}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mode tabs */}
       {view === "menu" && visibleModeTabs.length > 0 && (
         <ModeTabs
@@ -4875,6 +4907,7 @@ export default function X() {
           addToCart={addToCart}
           updateQuantity={updateQuantity}
           onDishClick={(dish) => { setDetailDish(dish); pushOverlay('detailDish'); }}
+          isSessionClosed={isSessionClosed}
           t={t}
         />
       )}
@@ -5083,8 +5116,9 @@ export default function X() {
         </Drawer>
       )}
 
-      {/* Floating Help Button - only when table verified in Hall */}
-      {orderMode === "hall" && isTableVerified && currentTableId && (
+      {/* BACKLOG-799 redeploy marker 260522-01: HelpFab visible before hall table verification */}
+      {/* Floating Help Button - visible in Hall; routes unverified guests to table-code sheet */}
+      {orderMode === "hall" && (isTableVerified ? currentTableId : true) && (
         <div className="relative inline-block">
           <HelpFab
             fabSuccess={fabSuccess}
@@ -5105,6 +5139,10 @@ export default function X() {
       {/* PM-125: Help as Bottom Drawer (replaces HelpModal Dialog) */}
       <Drawer open={isHelpModalOpen} onOpenChange={(open) => { if (!open) closeHelpDrawer(); }}>
         <DrawerContent className="max-h-[85vh] rounded-t-2xl flex flex-col">
+          <DrawerHeader className="sr-only">
+            <DrawerTitle>{tr('help.modal_title', 'Нужна помощь?')}</DrawerTitle>
+          </DrawerHeader>
+
           {/* SOS v6.0 Drag handle pill */}
           <div className="flex justify-center pt-2 pb-1">
             <div className="w-10 h-1 rounded-full bg-gray-300" />
@@ -5475,7 +5513,7 @@ export default function X() {
               isLoadingBill={hallStickyIsLoadingBill}
               formattedBillTotal={hallStickyBillTotal}
               onButtonClick={() => {
-                if (hallStickyMode === 'cartEmpty' && isSessionLoading) {
+                if (hallStickyMode === 'restoring' || (hallStickyMode === 'cartEmpty' && isSessionLoading)) {
                   toast.info(t('common.loading'), { id: 'mm1', duration: 1500 });
                   return;
                 }

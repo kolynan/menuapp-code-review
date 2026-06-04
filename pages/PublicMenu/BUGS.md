@@ -1,7 +1,8 @@
 ---
-version: "42.2"
-updated: "2026-05-29"
+version: "42.3"
+updated: "2026-05-30"
 session: "S699_codex"
+change_v42_3: "Marked BUG-PM-060 fixed after 2026-05-30 MyOrdersSection live smoke evidence."
 ---
 
 # PublicMenu — Bug Registry
@@ -74,13 +75,14 @@ session: "S699_codex"
 - **Triage 2026-05-15 (Weekly Audit #769):** open >2 месяца, P1 priority but not blocking current SOM/MenuDishes refactor work. **Recommendation:** verify with Arman whether pickup/delivery flow is in pilot scope — if NO (current state per BACKLOG #734 «no real users / no official release»), reclassify to **P3 Wontfix-until-pilot**. If YES, schedule narrow fix slice. Awaiting Arman decision.
 - **Triage 2026-05-29 (S699 #795):** Cowork classified as post-release / pilot-scope-gated; keep open as P3 unless pickup/delivery enters active pilot scope.
 
-### BUG-PM-060: Section rendering order wrong (P3 cosmetic — Batch 2)
+### BUG-PM-060: Section rendering order wrong (P3 cosmetic — Batch 2) — FIXED S699
 - **Приоритет:** P3 (cosmetic ordering)
 - **Когда:** S153 (consensus chain publicmenu-260321-093745)
 - **Файл:** CartView.jsx
 - **Симптом:** Sections render out of spec order (sent before draft). Part of drawer restructure (BUG-PM-056).
 - **Triage 2026-05-15 (Weekly Audit #769):** связан с BUG-PM-056 drawer restructure (потенциально уже устарел после R6/CartView refactor). **Recommendation:** при следующем CartView touch — grep `pages/PublicMenu/CartView.jsx` для подтверждения reproducibility. Если воспроизводится — P3 (cosmetic ordering); если нет — close as «superseded by R6 refactor». Awaiting verification.
 - **Triage 2026-05-29 (S699 #795):** reproduced and still relevant in extracted `MyOrdersSection`; sent/history buckets render before the draft cart block. Keep open as P3 cosmetic, not deploy-blocking.
+- **Closure 2026-05-30 (S699):** fixed by `260530-00 MyOrdersSection BUG-PM-060 RELEASE.jsx` and live-smoked `PASS_WITH_NOTES` by N13. Draft/current cart now appears before sent/history in the guest drawer. Closed-table #816/#817 behavior remained visible on the same live bundle. Evidence: `outputs/review-results/PublicMenu_PM_060_Post_Deploy_Live_Smoke_N13_20260530_codex.md`; live JS `assets/index-zW0W3fk4.js`; CSS `assets/index-0A0nZBne.css`. Note: N13 left a test hall order on table 7522 / Стол 22 for normal cleanup if waiter-board tidiness matters. **Recorded:** Codex under Arman LOCK `S699-POST-SMOKE-BOOKKEEPING-824-PM060`.
 
 ### BUG-PM-061: StickyCartBar missing animations (P3 deferred — Batch 3)
 - **Приоритет:** P3 (defer)

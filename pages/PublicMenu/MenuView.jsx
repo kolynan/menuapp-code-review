@@ -47,6 +47,7 @@ export default function MenuView({
   addToCart,
   updateQuantity,
   onDishClick,
+  isSessionClosed = false,
   t,
 }) {
   const primaryColor = partner?.primary_color || '#1A1A1A';
@@ -147,41 +148,44 @@ export default function MenuView({
                 -{partner.discount_percent}%
               </span>
             )}
-            {/* Add/Stepper button — overlay on image edge (PM-108+PM-110+PM-115+#141) */}
-            <div className="absolute bottom-[-10px] right-[-10px] z-10" onClick={(e) => e.stopPropagation()}>
-              {!inCart ? (
-                <button
-                  onClick={() => handleAddToCart(dish)}
-                  aria-label={t('menu.add')}
-                  className="w-11 h-11 flex items-center justify-center text-white rounded-full shadow-md transition-colors border-2 border-white"
-                  style={{backgroundColor: primaryColor}}
-                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = darkenColor(primaryColor, 0.15)}
-                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = primaryColor}
-                >
-                  <Plus className="w-5 h-5" />
-                </button>
-              ) : (
-                <div className="h-11 px-1.5 flex items-center gap-0.5 bg-white rounded-full shadow-md whitespace-nowrap border-2 border-white">
+            {/* Add/Stepper button — overlay on image edge (PM-108+PM-110+PM-115+#141)
+                BACKLOG #816: hidden when session is closed by waiter — no new order intent allowed. */}
+            {!isSessionClosed && (
+              <div className="absolute bottom-[-10px] right-[-10px] z-10" onClick={(e) => e.stopPropagation()}>
+                {!inCart ? (
                   <button
-                    onClick={() => updateQuantity(dish.id, -1)}
-                    aria-label={t('menu.remove')}
-                    className="w-11 h-11 flex items-center justify-center rounded-full hover:bg-slate-100 transition-colors"
-                  >
-                    <Minus className="w-4 h-4 text-slate-700" />
-                  </button>
-                  <span className="min-w-[16px] text-center text-xs font-semibold text-slate-900">
-                    {inCart.quantity}
-                  </span>
-                  <button
-                    onClick={() => updateQuantity(dish.id, 1)}
+                    onClick={() => handleAddToCart(dish)}
                     aria-label={t('menu.add')}
-                    className="w-11 h-11 flex items-center justify-center rounded-full hover:bg-slate-100 transition-colors"
+                    className="w-11 h-11 flex items-center justify-center text-white rounded-full shadow-md transition-colors border-2 border-white"
+                    style={{backgroundColor: primaryColor}}
+                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = darkenColor(primaryColor, 0.15)}
+                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = primaryColor}
                   >
-                    <Plus className="w-4 h-4 text-slate-700" />
+                    <Plus className="w-5 h-5" />
                   </button>
-                </div>
-              )}
-            </div>
+                ) : (
+                  <div className="h-11 px-1.5 flex items-center gap-0.5 bg-white rounded-full shadow-md whitespace-nowrap border-2 border-white">
+                    <button
+                      onClick={() => updateQuantity(dish.id, -1)}
+                      aria-label={t('menu.remove')}
+                      className="w-11 h-11 flex items-center justify-center rounded-full hover:bg-slate-100 transition-colors"
+                    >
+                      <Minus className="w-4 h-4 text-slate-700" />
+                    </button>
+                    <span className="min-w-[16px] text-center text-xs font-semibold text-slate-900">
+                      {inCart.quantity}
+                    </span>
+                    <button
+                      onClick={() => updateQuantity(dish.id, 1)}
+                      aria-label={t('menu.add')}
+                      className="w-11 h-11 flex items-center justify-center rounded-full hover:bg-slate-100 transition-colors"
+                    >
+                      <Plus className="w-4 h-4 text-slate-700" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -225,41 +229,44 @@ export default function MenuView({
             </span>
           )}
 
-          {/* Add/Stepper button — overlay on image edge (PM-111+#141) */}
-          <div className="absolute bottom-[-10px] right-[-10px] z-10" onClick={(e) => e.stopPropagation()}>
-            {!inCart ? (
-              <button
-                onClick={() => handleAddToCart(dish)}
-                aria-label={t('menu.add')}
-                className="w-11 h-11 flex items-center justify-center text-white rounded-full shadow-md transition-colors border-2 border-white"
-                style={{backgroundColor: primaryColor}}
-                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = darkenColor(primaryColor, 0.15)}
-                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = primaryColor}
-              >
-                <Plus className="w-5 h-5" />
-              </button>
-            ) : (
-              <div className="h-11 px-1.5 flex items-center gap-1 bg-white rounded-full shadow-md whitespace-nowrap border-2 border-white">
+          {/* Add/Stepper button — overlay on image edge (PM-111+#141)
+              BACKLOG #816: hidden when session is closed by waiter — no new order intent allowed. */}
+          {!isSessionClosed && (
+            <div className="absolute bottom-[-10px] right-[-10px] z-10" onClick={(e) => e.stopPropagation()}>
+              {!inCart ? (
                 <button
-                  onClick={() => updateQuantity(dish.id, -1)}
-                  aria-label={t('menu.remove')}
-                  className="w-11 h-11 flex items-center justify-center rounded-full hover:bg-slate-100 transition-colors"
-                >
-                  <Minus className="w-4 h-4 text-slate-700" />
-                </button>
-                <span className="min-w-[18px] text-center text-sm font-semibold text-slate-900">
-                  {inCart.quantity}
-                </span>
-                <button
-                  onClick={() => updateQuantity(dish.id, 1)}
+                  onClick={() => handleAddToCart(dish)}
                   aria-label={t('menu.add')}
-                  className="w-11 h-11 flex items-center justify-center rounded-full hover:bg-slate-100 transition-colors"
+                  className="w-11 h-11 flex items-center justify-center text-white rounded-full shadow-md transition-colors border-2 border-white"
+                  style={{backgroundColor: primaryColor}}
+                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = darkenColor(primaryColor, 0.15)}
+                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = primaryColor}
                 >
-                  <Plus className="w-4 h-4 text-slate-700" />
+                  <Plus className="w-5 h-5" />
                 </button>
-              </div>
-            )}
-          </div>
+              ) : (
+                <div className="h-11 px-1.5 flex items-center gap-1 bg-white rounded-full shadow-md whitespace-nowrap border-2 border-white">
+                  <button
+                    onClick={() => updateQuantity(dish.id, -1)}
+                    aria-label={t('menu.remove')}
+                    className="w-11 h-11 flex items-center justify-center rounded-full hover:bg-slate-100 transition-colors"
+                  >
+                    <Minus className="w-4 h-4 text-slate-700" />
+                  </button>
+                  <span className="min-w-[18px] text-center text-sm font-semibold text-slate-900">
+                    {inCart.quantity}
+                  </span>
+                  <button
+                    onClick={() => updateQuantity(dish.id, 1)}
+                    aria-label={t('menu.add')}
+                    className="w-11 h-11 flex items-center justify-center rounded-full hover:bg-slate-100 transition-colors"
+                  >
+                    <Plus className="w-4 h-4 text-slate-700" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Content: vertical layout, price pinned to bottom */}
