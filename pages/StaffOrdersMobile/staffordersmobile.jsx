@@ -1,4 +1,4 @@
-﻿/* ═══════════════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════════════
    STAFFORDERSMOBILE — v4.0.0 (2026-03-05) UX Redesign — Expand/Collapse Cards
 
    CHANGES in v4.0.0 (UX Redesign — Expand/Collapse Cards — S77):
@@ -9,7 +9,7 @@
    - Expanded card (Pickup/Delivery): Block A (full items) + Block B (action) + contacts
    - Max 1 expanded card at a time; tap to toggle
    - Animation: height 200ms ease-out, content opacity transition
-   - Items loaded per-order via useQueries, cached 60s
+   - Items loaded through bounded grouped OrderItem query, cached 60s
    - Human-readable status labels, no system IDs or raw i18n keys
    - Order number displayed as secondary gray text
    - Request badges (bill/waiter) on collapsed hall cards
@@ -158,7 +158,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
-import { useMutation, useQuery, useQueryClient, useQueries } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowUp,
@@ -176,16 +176,12 @@ import {
   ShoppingBag,
   Sparkles,
   Star,
-  Trash2,
   Truck,
   Utensils,
   UtensilsCrossed,
   AlertTriangle,
   X,
   User,
-  LogOut,
-  ChevronRight,
-  HelpCircle,
   Phone,
   MapPin,
   DollarSign,
@@ -199,14 +195,14 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 // D1: Import session helpers
-import { getGuestDisplayName, closeSession, getOrCreateSession, getNextOrderNumber } from "@/components/sessionHelpers";
+import { getGuestDisplayName, closeSession, getOrCreateSession, getNextOrderNumber, markOrdersPaid } from "@/components/sessionHelpers";
 // SESS-016: Import session cleanup job (auto-expire stale sessions)
 import { runSessionCleanup } from "@/components/sessionCleanupJob";
 // BUG-S76-01/02: i18n for OrderStage names
 import { useI18n } from "@/components/i18n";
 // RF-1 Bundle 4 (S434): canonical Russian pluralization (replaces local pluralRu @1727)
 import { pluralizeRu as pluralRu } from "@/components/_shared/i18n/pluralizeRu";
-import { useMenuData, useCategories } from "@/components/_shared/hooks/useMenuCatalog";
+import { useMenuData, useCategories, buildHallMenuProjection } from "@/components/_shared/hooks/useMenuCatalog";
 // RF-1 Bundle 5 (S436): canonical browser storage helpers — replaces 10 local
 // load*/save* functions @ ex-lines 948-1044 (getOrCreateDeviceId/loadNotifPrefs/
 // saveNotifPrefs/loadPollingInterval/savePollingInterval/loadSortMode/
@@ -219,6 +215,23 @@ import {
   getString,
   setString,
 } from "@/components/_shared/storage/safeStorage";
+import RateLimitScreen from "@/components/staffOrdersMobile/screens/RateLimitScreen";
+import LockedScreen from "@/components/staffOrdersMobile/screens/LockedScreen";
+import BindingScreen from "@/components/staffOrdersMobile/screens/BindingScreen";
+import IconToggle from "@/components/staffOrdersMobile/controls/IconToggle";
+import RequestCard from "@/components/staffOrdersMobile/cards/RequestCard";
+import OrderCard from "@/components/staffOrdersMobile/cards/OrderCard";
+import OrderGroupCard from "@/components/staffOrdersMobile/cards/OrderGroupCard";
+import {
+  buildOrderItemsStateMap,
+  loadOrderItemsForOrders,
+} from "@/components/staffOrdersMobile/orderItemHelpers";
+import MyTablesModal from "@/components/staffOrdersMobile/modals/MyTablesModal";
+import CloseTableConfirmDialog from "@/components/staffOrdersMobile/modals/CloseTableConfirmDialog";
+import BannerNotification from "@/components/staffOrdersMobile/overlays/BannerNotification";
+import ProfileSheet from "@/components/staffOrdersMobile/sheets/ProfileSheet";
+import NotificationSheet from "@/components/staffOrdersMobile/sheets/NotificationSheet";
+import SettingsPanel from "@/components/staffOrdersMobile/sheets/SettingsPanel";
 
 /* ═══════════════════════════════════════════════════════════════════════════
    CONSTANTS
@@ -340,6 +353,9 @@ const HALL_UI_TEXT = {
   collapse: "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C",
   closeTable: "\u0417\u0430\u043A\u0440\u044B\u0442\u044C \u0441\u0442\u043E\u043B",
   loading: "\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0430...",
+  emptyItems: "\u041F\u043E\u0437\u0438\u0446\u0438\u0438 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u044B",
+  itemLoadError: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u043F\u043E\u0437\u0438\u0446\u0438\u0438",
+  unnamedItem: "\u041F\u043E\u0437\u0438\u0446\u0438\u044F \u0431\u0435\u0437 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F",
   noActions: "\u041D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u044B\u0445 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0439",
   otherTableTitle: "\u0427\u0443\u0436\u043E\u0439 \u0441\u0442\u043E\u043B",
   otherTableHint: "\u0417\u0430\u043A\u0440\u0435\u043F\u043B\u0451\u043D \u0437\u0430 \u0434\u0440\u0443\u0433\u0438\u043C \u0441\u043E\u0442\u0440\u0443\u0434\u043D\u0438\u043A\u043E\u043C",
@@ -525,7 +541,7 @@ const POLLING_OPTIONS = [
   { value: 0, label: "Вручную" },
 ];
 
-const DEFAULT_POLLING_INTERVAL = 5000;
+const DEFAULT_POLLING_INTERVAL = 15000;
 const DEFAULT_SORT_MODE = "priority";
 const DEFAULT_SORT_ORDER = "newest";
 
@@ -594,246 +610,108 @@ function getLinkId(field) {
 
   return null;
 }
-/*
-    <div data-group-id={group.id} className={`mb-3 rounded-lg border border-slate-200 overflow-hidden transition-all duration-300 ${style.bgClass} ${style.borderClass} ${highlightRing}`}>
-      <div className="px-4 pt-3 pb-3 cursor-pointer active:opacity-80" onClick={onToggleExpand} role="button" aria-expanded={isExpanded} aria-label={group.type === "table" ? identifier : `${identifier}: ${statusLabel}`}>
-        {group.type === "table" ? (
-          <div className="space-y-2">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2 min-w-0">
-                {ownershipState === "mine" ? (
-                  <span className="shrink-0"><Star className="w-4 h-4 fill-yellow-400 text-yellow-400" /></span>
-                ) : ownershipState === "other" ? (
-                  <button type="button" onClick={showOtherTableHint} className="shrink-0 rounded-full p-0.5 -m-0.5" aria-label={HALL_UI_TEXT.otherTableTitle}>
-                    <Lock className="w-4 h-4 text-slate-400" />
-                  </button>
-                ) : (
-                  <span className="shrink-0"><Star className="w-4 h-4 text-slate-300" /></span>
-                )}
-                <span className="inline-flex min-w-[2rem] items-center justify-center rounded-lg bg-slate-900 px-2.5 py-1 text-sm font-bold text-white">{compactTableLabel}</span>
-                {tableData?.zone_name && <span className="rounded-full bg-white/80 px-2 py-1 text-[11px] font-medium text-slate-600 border border-slate-200 truncate">{tableData.zone_name}</span>}
-              </div>
-              {isExpanded && <span className="text-xs font-semibold text-slate-500 shrink-0">{HALL_UI_TEXT.collapse}</span>}
-            </div>
-            {ownerHintVisible && (
-              <div className="rounded-lg bg-slate-900 px-3 py-2 text-white">
-                <div className="text-xs font-semibold">{HALL_UI_TEXT.otherTableTitle}</div>
-                <div className="text-[11px] text-slate-200">{HALL_UI_TEXT.otherTableHint}</div>
-              </div>
-            )}
-            {hallSummaryItems.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">{hallSummaryItems.map(renderHallSummaryItem)}</div>
-            ) : (
-              <div className="text-xs text-slate-400">{HALL_UI_TEXT.noActions}</div>
-            )}
-          </div>
-        ) : (
-          <React.Fragment>
-            <div className="flex items-start justify-between gap-2 mb-1">
-              <span className="font-bold text-base leading-tight flex-1 min-w-0 text-slate-900 truncate">{identifier}</span>
-              <span className={`text-xs font-medium shrink-0 flex items-center gap-0.5 ${isOverdue ? "text-red-600" : "text-slate-500"}`}>
-                <Clock className={`w-3 h-3 ${isOverdue ? "text-red-500" : ""}`} />
-                {elapsedLabel}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-              <span className="flex items-center gap-1 text-xs text-slate-500"><ChannelIcon className="w-3.5 h-3.5" />{channelConfig.label}</span>
-              <span className="text-slate-300">{'\u00B7'}</span>
-              <span className={`text-xs font-semibold ${style.textClass || "text-slate-700"}`}>{statusLabel}</span>
-              {(newOrders.length > 0 || readyOrders.length > 0) && <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />}
-              {contactInfo && (contactInfo.name || contactInfo.phone) && (
-                <React.Fragment>
-                  <span className="text-xs text-slate-500 ml-auto truncate max-w-[120px]">{contactInfo.name || ""}</span>
-                  {contactInfo.phone && <a href={`tel:${contactInfo.phone}`} onClick={(event) => event.stopPropagation()} className="text-xs text-blue-600 shrink-0">+7{'\u2026'}{contactInfo.phone.slice(-4)}</a>}
-                </React.Fragment>
-              )}
-            </div>
-            {legacySummaryLines.length > 0 ? (
-              <div className="space-y-0.5 mt-0.5">
-                {legacySummaryLines.map((line) => (
-                  <div key={line.key} className="text-xs text-slate-700 flex items-center gap-1 leading-snug">
-                    <span className="font-medium">{`${line.count} ${line.label}`}</span>
-                    <span className="text-slate-300">{'\u00B7'}</span>
-                    <span>{`${line.ageMin} \u043C\u0438\u043D`}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-xs text-slate-400">{'\u041D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u044B\u0445 \u0437\u0430\u043A\u0430\u0437\u043E\u0432'}</div>
-            )}
-          </React.Fragment>
-        )}
-      </div>
 
-      <div className={`overflow-hidden transition-all duration-200 ease-out ${isExpanded ? "max-h-[3000px] opacity-100" : "max-h-0 opacity-0"}`}>
-        <div className="border-t border-slate-200 px-4 py-3 space-y-4">
-          {group.type === "table" ? (
-            <React.Fragment>
-              <div className="rounded-xl border border-slate-200 bg-white/80 p-3 space-y-2">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {ownershipState === "mine" ? <Star className="w-4 h-4 fill-yellow-400 text-yellow-400 shrink-0" /> : ownershipState === "other" ? <button type="button" onClick={showOtherTableHint} className="shrink-0 rounded-full p-0.5 -m-0.5" aria-label={HALL_UI_TEXT.otherTableTitle}><Lock className="w-4 h-4 text-slate-400 shrink-0" /></button> : <Star className="w-4 h-4 text-slate-300 shrink-0" />}
-                    <span className="inline-flex min-w-[2rem] items-center justify-center rounded-lg bg-slate-900 px-2.5 py-1 text-sm font-bold text-white">{compactTableLabel}</span>
-                    {tableData?.zone_name && <span className="rounded-full bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600 border border-slate-200">{tableData.zone_name}</span>}
-                  </div>
-                  <button type="button" onClick={onToggleExpand} className="text-xs font-semibold text-slate-500 min-h-[36px]">{HALL_UI_TEXT.collapse}</button>
-                </div>
-                {ownerHintVisible && <div className="rounded-lg bg-slate-900 px-3 py-2 text-white"><div className="text-xs font-semibold">{HALL_UI_TEXT.otherTableTitle}</div><div className="text-[11px] text-slate-200">{HALL_UI_TEXT.otherTableHint}</div></div>}
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">{hallSummaryItems.length > 0 ? hallSummaryItems.map(renderHallSummaryItem) : <span className="text-xs text-slate-400">{HALL_UI_TEXT.noActions}</span>}</div>
-                {billData && billData.total > 0 && <div className="text-xs font-semibold text-slate-700">{`${HALL_UI_TEXT.bill} \u00B7 ${HALL_UI_TEXT.total} ${formatHallMoney(billData.total)}`}</div>}
-              </div>
+function getRecordId(record) {
+  return getLinkId(record?.id) || getLinkId(record?._id);
+}
 
-              {tableRequests.length > 0 && (
-                <div>
-                  <div className="mb-2 flex items-center justify-between gap-3">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-violet-600"><span className="bg-violet-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.requests} (${tableRequests.length})`}</span></div>
-                    {tableRequests.length > 1 && (() => { const allNew = tableRequests.every(r => !r.status || r.status === 'new' || r.status === 'open'); const allAccepted = tableRequests.every(r => r.status === 'accepted'); if (allNew) return <button type="button" onClick={() => tableRequests.forEach(r => onCloseRequest(r.id, 'accepted', { assignee: effectiveUserId, assigned_at: new Date().toISOString() }))} disabled={isRequestPending} className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{`${HALL_UI_TEXT.acceptAllRequests} (${tableRequests.length})`}</button>; if (allAccepted) return <button type="button" onClick={() => tableRequests.forEach(r => onCloseRequest(r.id, 'done'))} disabled={isRequestPending} className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-xs font-semibold text-green-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{`${HALL_UI_TEXT.serveAllRequests} (${tableRequests.length})`}</button>; return null; })()}
-                  </div>
-                  <div className="space-y-1.5">
-                    {tableRequests.map((request) => {
-                      const ageMin = getAgeMinutes(request.created_date);
-                      const label = REQUEST_TYPE_LABELS[request.request_type] || request.request_type;
-                      const isAccepted = request.status === 'accepted';
-                      const isAssignedToMe = request.assignee === effectiveUserId;
-                      return (
-                        <div key={request.id} className="rounded-lg border border-violet-200 bg-violet-50/80 px-3 py-2">
-                          <div className="flex items-center gap-3">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="truncate text-sm font-medium text-slate-900">{label}</span>
-                                <span className="text-xs text-violet-500 shrink-0">{formatCompactMinutes(ageMin)}</span>
-                                {isAccepted && isAssignedToMe && staffName && <span className="shrink-0 rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-medium text-blue-700">{staffName}</span>}
-                              </div>
-                              {request.comment && <div className="mt-0.5 text-xs text-slate-500 truncate">{request.comment}</div>}
-                            </div>
-                            {onCloseRequest && (isAccepted ? <button type="button" onClick={() => onCloseRequest(request.id, "done")} disabled={isRequestPending} className="shrink-0 rounded-lg border border-green-200 bg-white px-3 py-2 text-xs font-semibold text-green-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{HALL_UI_TEXT.serveRequest}</button> : <button type="button" onClick={() => onCloseRequest(request.id, "accepted", { assignee: effectiveUserId, assigned_at: new Date().toISOString() })} disabled={isRequestPending} className="shrink-0 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{HALL_UI_TEXT.acceptRequest}</button>)}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+function isRecordForPartner(record, partnerId) {
+  return !partnerId || getLinkId(record?.partner) === partnerId;
+}
 
-              {newOrders.length > 0 && (
-                <div>
-                  <div className="flex items-center justify-between gap-3 mb-2">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-blue-600"><span className="bg-blue-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.new} (${newOrders.length} ${pluralRu(newOrders.length, HALL_UI_TEXT.guests + '\u044C', HALL_UI_TEXT.guests + '\u044F', HALL_UI_TEXT.guests + '\u0435\u0439')} \u00B7 ${countRows(newRows, newOrders.length)} ${pluralRu(countRows(newRows, newOrders.length), HALL_UI_TEXT.dishes + '\u043E', HALL_UI_TEXT.dishes + '\u0430', HALL_UI_TEXT.dishes)})`}</span></div>
-                    <button type="button" onClick={() => handleOrdersAction(newOrders)} disabled={advanceMutation.isPending || batchInFlight} className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{getOrderActionMeta(newOrders[0]).willServe ? HALL_UI_TEXT.serveAll : HALL_UI_TEXT.acceptAll}</button>
-                  </div>
-                  {renderHallRows(newRows, "blue")}
-                </div>
-              )}
+// S658 C1 - Base44 subscription event helpers (realtime-primary).
+// F4 (Codex P2): event.data is preferred; event.record is defensive legacy support.
+// F2 (Codex P1): dedup uses record-level version timestamps before event timestamps.
+function normalizeBase44Event(rawEvent) {
+  const event = rawEvent || {};
+  const record = event.data ?? event.record ?? null;
+  const rawType = event.type;
+  let type;
+  if (rawType === "create" || rawType === "created") type = "created";
+  else if (rawType === "update" || rawType === "updated") type = "updated";
+  else if (rawType === "delete" || rawType === "deleted") type = "deleted";
+  else type = rawType || "unknown";
+  const recordId = getRecordId(record) || getLinkId(event.id);
+  const timestamp = getEventVersionTimestamp(event, record);
+  return { type, record, recordId, timestamp, raw: event };
+}
 
-              {inProgressSections.length > 0 && (
-                <div>
-                  <button type="button" onClick={() => setInProgressExpanded((prev) => !prev)} className="mb-2 flex w-full items-center justify-between text-left">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 opacity-60">{`${HALL_UI_TEXT.inProgress} (${inProgressOrders.length} ${pluralRu(inProgressOrders.length, HALL_UI_TEXT.guests + '\u044C', HALL_UI_TEXT.guests + '\u044F', HALL_UI_TEXT.guests + '\u0435\u0439')} \u00B7 ${inProgressSections.reduce((sum, section) => sum + section.rowCount, 0)} ${pluralRu(inProgressSections.reduce((sum, section) => sum + section.rowCount, 0), HALL_UI_TEXT.dishes + '\u043E', HALL_UI_TEXT.dishes + '\u0430', HALL_UI_TEXT.dishes)})`}</span>
-                    <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${inProgressExpanded ? "rotate-180" : ""}`} />
-                  </button>
-                  {inProgressExpanded && (
-                    <div className="space-y-3 opacity-60">
-                      {inProgressSections.map((section) => {
-                        const isSubExpanded = !!expandedSubGroups[section.sid];
-                        return (
-                          <div key={section.sid}>
-                            <div className="mb-1.5 flex items-center justify-between gap-3 cursor-pointer" onClick={() => setExpandedSubGroups((prev) => ({ ...prev, [section.sid]: !prev[section.sid] }))}>
-                              <div className="flex items-center gap-2 min-w-0">
-                                <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isSubExpanded ? "rotate-180" : ""}`} />
-                                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 opacity-60">{`${section.label} (${section.rowCount})`}</span>
-                              </div>
-                              <button type="button" onClick={(event) => { event.stopPropagation(); handleOrdersAction(section.orders); }} disabled={advanceMutation.isPending || batchInFlight} className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{section.bulkLabel}</button>
-                            </div>
-                            {isSubExpanded && renderHallRows(section.rows, "amber")}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
+function getEventVersionTimestamp(event, record) {
+  const recordVersion =
+    record?.updated_date ??
+    record?.updated_at ??
+    record?.modified_date ??
+    record?.created_date ??
+    record?.created_at ??
+    null;
+  if (recordVersion != null) {
+    if (typeof recordVersion === "number") return recordVersion;
+    const parsed = Date.parse(recordVersion);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
 
-              {readyOrders.length > 0 && (
-                <div>
-                  <div className="flex items-center justify-between gap-3 mb-2">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-green-600"><span className="bg-green-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.ready} (${readyOrders.length} ${pluralRu(readyOrders.length, HALL_UI_TEXT.guests + '\u044C', HALL_UI_TEXT.guests + '\u044F', HALL_UI_TEXT.guests + '\u0435\u0439')} \u00B7 ${countRows(readyRows, readyOrders.length)} ${pluralRu(countRows(readyRows, readyOrders.length), HALL_UI_TEXT.dishes + '\u043E', HALL_UI_TEXT.dishes + '\u0430', HALL_UI_TEXT.dishes)})`}</span></div>
-                    <button type="button" onClick={() => handleOrdersAction(readyOrders)} disabled={advanceMutation.isPending || batchInFlight} className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-xs font-semibold text-green-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{HALL_UI_TEXT.serveAll}</button>
-                  </div>
-                  {renderHallRows(readyRows, "green")}
-                </div>
-              )}
+  const eventLevel = event?.timestamp ?? event?.ts ?? null;
+  if (eventLevel != null) {
+    if (typeof eventLevel === "number") return eventLevel;
+    const parsed = Date.parse(eventLevel);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
 
-              {servedOrders.length > 0 && (
-                <div>
-                  <button type="button" onClick={() => setServedExpanded((prev) => !prev)} className="mb-2 flex w-full items-center justify-between text-left">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 opacity-60">{`${HALL_UI_TEXT.served} (${countRows(servedRows, servedOrders.length)})`}</span>
-                    <span className="text-xs font-medium text-slate-400">{servedExpanded ? HALL_UI_TEXT.hide : HALL_UI_TEXT.show}</span>
-                  </button>
-                  {servedExpanded && <div className="opacity-60">{renderHallRows(servedRows, "slate", true)}</div>}
-                </div>
-              )}
+  return Date.now();
+}
 
-              {billData && billData.total > 0 && (
-                <div className={`rounded-xl border p-3 ${hasBillRequest ? "border-violet-300 bg-violet-50/80" : "border-slate-200 bg-slate-50"}`}>
-                  <button type="button" onClick={() => setBillExpanded((prev) => !prev)} className="flex w-full items-start justify-between gap-3 text-left">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">{HALL_UI_TEXT.bill}</div>
-                      <div className="mt-1 text-sm font-semibold text-slate-900">{`${HALL_UI_TEXT.total} ${formatHallMoney(billData.total)}`}</div>
-                      {!billExpanded && <div className="mt-1 text-xs text-slate-500">{`${HALL_UI_TEXT.remaining} ${formatHallMoney(billData.remaining)}`}</div>}
-                    </div>
-                    {billExpanded ? <ChevronUp className="w-4 h-4 text-slate-400 mt-1" /> : <ChevronDown className="w-4 h-4 text-slate-400 mt-1" />}
-                  </button>
-                  {billExpanded && (
-                    <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
-                      {billData.guests.map((guest, index) => <div key={`${guest.id}:${index}`} className="flex items-center justify-between gap-3 text-sm"><span className="text-slate-600">{guest.name}</span><span className="font-medium text-slate-900">{formatHallMoney(guest.total)}</span></div>)}
-                      <div className="border-t border-slate-200 pt-2 space-y-1 text-sm">
-                        <div className="flex items-center justify-between gap-3"><span className="text-slate-500">{HALL_UI_TEXT.paid}</span><span className="font-medium text-slate-700">{formatHallMoney(billData.paid)}</span></div>
-                        <div className="flex items-center justify-between gap-3 font-semibold text-slate-900"><span>{HALL_UI_TEXT.remaining}</span><span>{formatHallMoney(billData.remaining)}</span></div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+function applySubscribedRecord(records, rawEvent, shouldKeepRecord) {
+  const currentRecords = Array.isArray(records) ? records : [];
+  const event = normalizeBase44Event(rawEvent);
+  if (!event.recordId) return currentRecords;
 
-              {onCloseTable && group.orders.length > 0 && (
-                <div className="pt-2 border-t border-slate-200">
-                  <button type="button" onClick={handleCloseTableClick} disabled={!!closeDisabledReason} className={`w-full min-h-[44px] flex items-center justify-center gap-2 font-medium text-sm rounded-lg border transition-all active:scale-[0.99] ${closeDisabledReason ? "bg-slate-50 text-slate-400 border-slate-200 cursor-not-allowed" : "bg-red-50 text-red-600 border-red-200 hover:bg-red-100"}`}>
-                    <X className="w-4 h-4" />
-                    {HALL_UI_TEXT.closeTable}
-                  </button>
-                  {closeDisabledReasons.length > 0 && <div className="mt-1 space-y-0.5">{closeDisabledReasons.map((reason, i) => <p key={i} className="text-[10px] text-slate-400 text-center">{reason}</p>)}</div>}
-                </div>
-              )}
-            </React.Fragment>
-          ) : (
-            <React.Fragment>
-              {newOrders.length > 0 && <div><div className="flex items-center justify-between mb-2"><p className="text-[11px] font-bold text-blue-600 uppercase tracking-wider">{`\u041D\u043E\u0432\u044B\u0435 (${newOrders.length})`}</p><button type="button" onClick={() => handleOrdersAction(newOrders)} disabled={advanceMutation.isPending || batchInFlight} className="text-xs font-semibold text-blue-600 bg-blue-50 border border-blue-200 px-3 py-1 rounded min-h-[44px] active:scale-95 disabled:opacity-60">{'\u041F\u0440\u0438\u043D\u044F\u0442\u044C \u0432\u0441\u0435'}</button></div><div className="space-y-2">{newOrders.map(renderLegacyOrderCard)}</div></div>}
-              {readyOrders.length > 0 && <div><div className="flex items-center justify-between mb-2"><p className="text-[11px] font-bold text-green-600 uppercase tracking-wider">{`\u0413\u043E\u0442\u043E\u0432\u043E \u043A \u0432\u044B\u0434\u0430\u0447\u0435 (${readyOrders.length})`}</p><button type="button" onClick={() => handleOrdersAction(readyOrders)} disabled={advanceMutation.isPending || batchInFlight} className="text-xs font-semibold text-green-600 bg-green-50 border border-green-200 px-3 py-1 rounded min-h-[44px] active:scale-95 disabled:opacity-60">{'\u0412\u044B\u0434\u0430\u0442\u044C \u0432\u0441\u0435'}</button></div><div className="space-y-2">{readyOrders.map(renderLegacyOrderCard)}</div></div>}
-              {inProgressOrders.length > 0 && (
-                <div>
-                  <div className="flex items-center justify-between mb-2 cursor-pointer min-h-[44px]" onClick={() => setInProgressExpanded((prev) => !prev)}>
-                    <p className="text-[11px] font-bold text-amber-600 uppercase tracking-wider">{`\u0412 \u0440\u0430\u0431\u043E\u0442\u0435 (${inProgressOrders.length})`}</p>
-                    <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${inProgressExpanded ? "rotate-180" : ""}`} />
-                  </div>
-                  {inProgressExpanded && <div className="space-y-3">{subGroups.map(({ sid, orders, cfg }) => { const isSubExpanded = !!expandedSubGroups[sid]; const actionMeta = getOrderActionMeta(orders[0]); const subGroupLabel = sid === "__null__" ? '\u0412 \u0420\u0410\u0411\u041E\u0422\u0415' : cfg.label; if (subGroups.length === 1) return <div key={sid} className="space-y-2">{orders.map(renderLegacyOrderCard)}</div>; return <div key={sid}><div className="flex items-center justify-between mb-1.5 cursor-pointer min-h-[44px]" onClick={() => setExpandedSubGroups((prev) => ({ ...prev, [sid]: !prev[sid] }))}><div className="flex items-center gap-2"><ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isSubExpanded ? "rotate-180" : ""}`} /><span className="text-[11px] font-bold text-amber-600 uppercase tracking-wider">{`${subGroupLabel} (${orders.length})`}</span></div><button type="button" onClick={(event) => { event.stopPropagation(); handleOrdersAction(orders); }} disabled={advanceMutation.isPending || batchInFlight} className="text-xs font-semibold text-amber-600 bg-amber-50 border border-amber-200 px-3 py-1 rounded min-h-[36px] active:scale-95 disabled:opacity-60">{actionMeta.bulkLabel}</button></div>{isSubExpanded && <div className="space-y-2">{orders.map(renderLegacyOrderCard)}</div>}</div>; })}</div>}
-                </div>
-              )}
-              {contactInfo && (
-                <div className="space-y-2 pt-2 border-t border-slate-200">
-                  {contactInfo.name && <div className="flex items-center gap-2 text-sm"><User className="w-4 h-4 text-slate-400" /><span className="text-slate-700">{contactInfo.name}</span></div>}
-                  {contactInfo.phone && <div className="flex items-center gap-2 text-sm"><Phone className="w-4 h-4 text-slate-400" /><a href={`tel:${contactInfo.phone}`} className="text-blue-600 underline">{contactInfo.phone}</a></div>}
-                  {contactInfo.address && <div className="flex items-center gap-2 text-sm"><MapPin className="w-4 h-4 text-slate-400" /><span className="text-slate-600">{contactInfo.address}</span></div>}
-                </div>
-              )}
-            </React.Fragment>
-          )}
-        </div>
-      </div>
-    </div>
+  const existingIndex = currentRecords.findIndex(
+    (item) => getRecordId(item) === event.recordId
+  );
+
+  if (event.type === "deleted") {
+    if (existingIndex === -1) return currentRecords;
+    return currentRecords.filter((item) => getRecordId(item) !== event.recordId);
+  }
+
+  if (!event.record) return currentRecords;
+
+  if (!shouldKeepRecord(event.record)) {
+    if (existingIndex === -1) return currentRecords;
+    return currentRecords.filter((item) => getRecordId(item) !== event.recordId);
+  }
+
+  if (existingIndex === -1) return [event.record, ...currentRecords];
+
+  return currentRecords.map((item, index) =>
+    index === existingIndex ? { ...item, ...event.record } : item
   );
 }
 
-*/
+function getSubscriptionCleanup(subscription) {
+  if (typeof subscription === "function") return subscription;
+  if (typeof subscription?.unsubscribe === "function") {
+    return () => subscription.unsubscribe();
+  }
+  return null;
+}
+
+function shouldProcessSubscriptionEvent(lastSeenMap, entityName, event) {
+  if (!event.recordId) return false;
+  const key = `${entityName}:${event.recordId}`;
+  const prev = lastSeenMap.get(key);
+  if (!prev) {
+    lastSeenMap.set(key, { type: event.type, timestamp: event.timestamp });
+    return true;
+  }
+  if (event.timestamp < prev.timestamp) return false;
+  if (event.timestamp === prev.timestamp && event.type === "deleted" && prev.type === "deleted") {
+    return false;
+  }
+  lastSeenMap.set(key, { type: event.type, timestamp: event.timestamp });
+  return true;
+}
+
 // SOM-S256-02 (#293): Counts unique guests across orders.
 // null/undefined guest collapses into one bucket via Set semantics.
 const uniqueGuests = (orders) => new Set(orders.map(o => getLinkId(o.guest))).size;
@@ -1097,23 +975,23 @@ function clearAllStaffData() {
  */
 function getStagesForOrder(order, stages) {
   if (!order?.order_type || !stages?.length) return stages || [];
-  
+
   const filtered = stages.filter(stage => {
     switch (order.order_type) {
-      case 'hall': 
+      case 'hall':
         return stage.enabled_hall !== false; // default true
-      case 'pickup': 
+      case 'pickup':
         return stage.enabled_pickup !== false;
-      case 'delivery': 
+      case 'delivery':
         return stage.enabled_delivery !== false;
-      default: 
+      default:
         return true;
     }
   });
-  
+
   // P0-1: Normalize stage_id before comparison
   const orderStageId = getLinkId(order.stage_id);
-  
+
   // Edge case: если текущий этап не попал в список — добавить его
   if (orderStageId) {
     const currentStage = stages.find(s => getLinkId(s.id) === orderStageId);
@@ -1122,7 +1000,7 @@ function getStagesForOrder(order, stages) {
       filtered.sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
     }
   }
-  
+
   return filtered;
 }
 
@@ -1167,1717 +1045,8 @@ function computeTableStatus(group, activeRequests, getStatusConfig) {
 /* ═══════════════════════════════════════════════════════════════════════════
    SUB-COMPONENTS
 ═══════════════════════════════════════════════════════════════════════════ */
-
-/* function RateLimitScreen({ onRetry }) {
-  return (
-    <div
-      data-group-id={group.id}
-      className={`mb-3 rounded-lg border border-slate-200 overflow-hidden transition-all duration-300 ${style.bgClass} ${style.borderClass} ${highlightRing}`}
-    >
-      <div
-        className="px-4 pt-3 pb-3 cursor-pointer active:opacity-80"
-        onClick={onToggleExpand}
-        role="button"
-        aria-expanded={isExpanded}
-        aria-label={group.type === 'table' ? `${identifier}` : `${identifier}: ${statusLabel}`}
-      >
-        {group.type === 'table' ? (
-          <div className="space-y-2">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2 min-w-0">
-                {ownershipState === 'mine' ? (
-                  <span className="shrink-0"><Star className="w-4 h-4 fill-yellow-400 text-yellow-400" /></span>
-                ) : ownershipState === 'other' ? (
-                  <button type="button" onClick={showOtherTableHint} className="shrink-0 rounded-full p-0.5 -m-0.5" aria-label={HALL_UI_TEXT.otherTableTitle}>
-                    <Lock className="w-4 h-4 text-slate-400" />
-                  </button>
-                ) : (
-                  <span className="shrink-0"><Star className="w-4 h-4 text-slate-300" /></span>
-                )}
-                <span className="inline-flex min-w-[2rem] items-center justify-center rounded-lg bg-slate-900 px-2.5 py-1 text-sm font-bold text-white">{compactTableLabel}</span>
-                {tableData?.zone_name && <span className="rounded-full bg-white/80 px-2 py-1 text-[11px] font-medium text-slate-600 border border-slate-200 truncate">{tableData.zone_name}</span>}
-              </div>
-              {isExpanded && <span className="text-xs font-semibold text-slate-500 shrink-0">{HALL_UI_TEXT.collapse}</span>}
-            </div>
-            {ownerHintVisible && (
-              <div className="rounded-lg bg-slate-900 px-3 py-2 text-white">
-                <div className="text-xs font-semibold">{HALL_UI_TEXT.otherTableTitle}</div>
-                <div className="text-[11px] text-slate-200">{HALL_UI_TEXT.otherTableHint}</div>
-              </div>
-            )}
-            {hallSummaryItems.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">{hallSummaryItems.map(renderHallSummaryItem)}</div>
-            ) : (
-              <div className="text-xs text-slate-400">{HALL_UI_TEXT.noActions}</div>
-            )}
-          </div>
-        ) : (
-          <React.Fragment>
-            <div className="flex items-start justify-between gap-2 mb-1">
-              <span className="font-bold text-base leading-tight flex-1 min-w-0 text-slate-900 truncate">{identifier}</span>
-              <span className={`text-xs font-medium shrink-0 flex items-center gap-0.5 ${isOverdue ? 'text-red-600' : 'text-slate-500'}`}>
-                <Clock className={`w-3 h-3 ${isOverdue ? 'text-red-500' : ''}`} />
-                {elapsedLabel}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-              <span className="flex items-center gap-1 text-xs text-slate-500"><ChannelIcon className="w-3.5 h-3.5" />{channelConfig.label}</span>
-              <span className="text-slate-300">{'\u00B7'}</span>
-              <span className={`text-xs font-semibold ${style.textClass || 'text-slate-700'}`}>{statusLabel}</span>
-              {needsAction && <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />}
-              {contactInfo && (contactInfo.name || contactInfo.phone) && (
-                <React.Fragment>
-                  <span className="text-xs text-slate-500 ml-auto truncate max-w-[120px]">{contactInfo.name || ''}</span>
-                  {contactInfo.phone && <a href={`tel:${contactInfo.phone}`} onClick={e => e.stopPropagation()} className="text-xs text-blue-600 shrink-0">+7{'\u2026'}{contactInfo.phone.slice(-4)}</a>}
-                </React.Fragment>
-              )}
-            </div>
-            {legacySummaryLines.length > 0 ? (
-              <div className="space-y-0.5 mt-0.5">
-                {legacySummaryLines.map((line, idx) => (
-                  <div key={idx} className="text-xs text-slate-700 flex items-center gap-1 leading-snug">
-                    <span className="font-medium">{`${line.count} ${line.label}`}</span>
-                    <span className="text-slate-300">{'\u00B7'}</span>
-                    <span>{`${line.ageMin} \u043C\u0438\u043D`}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-xs text-slate-400">{'\u041D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u044B\u0445 \u0437\u0430\u043A\u0430\u0437\u043E\u0432'}</div>
-            )}
-          </React.Fragment>
-        )}
-      </div>
-
-      <div className={`overflow-hidden transition-all duration-200 ease-out ${isExpanded ? 'max-h-[3000px] opacity-100' : 'max-h-0 opacity-0'}`}>
-        <div className="border-t border-slate-200 px-4 py-3 space-y-4">
-          {group.type === 'table' ? (
-            <React.Fragment>
-              <div className="rounded-xl border border-slate-200 bg-white/80 p-3 space-y-2">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {ownershipState === 'mine' ? <Star className="w-4 h-4 fill-yellow-400 text-yellow-400 shrink-0" /> : ownershipState === 'other' ? <Lock className="w-4 h-4 text-slate-400 shrink-0" /> : <Star className="w-4 h-4 text-slate-300 shrink-0" />}
-                    <span className="inline-flex min-w-[2rem] items-center justify-center rounded-lg bg-slate-900 px-2.5 py-1 text-sm font-bold text-white">{compactTableLabel}</span>
-                    {tableData?.zone_name && <span className="rounded-full bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600 border border-slate-200">{tableData.zone_name}</span>}
-                  </div>
-                  <button type="button" onClick={onToggleExpand} className="text-xs font-semibold text-slate-500 min-h-[36px]">{HALL_UI_TEXT.collapse}</button>
-                </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">{hallSummaryItems.length > 0 ? hallSummaryItems.map(renderHallSummaryItem) : <span className="text-xs text-slate-400">{HALL_UI_TEXT.noActions}</span>}</div>
-                {billData && billData.total > 0 && <div className="text-xs font-semibold text-slate-700">{`${HALL_UI_TEXT.bill} \u00B7 ${HALL_UI_TEXT.total} ${formatHallMoney(billData.total)}`}</div>}
-              </div>
-
-              {tableRequests.length > 0 && (
-                <div>
-                  <div className="mb-2 flex items-center justify-between gap-3">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-violet-600"><span className="bg-violet-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.requests} (${tableRequests.length})`}</span></div>
-                    {tableRequests.length > 1 && (() => { const allNew = tableRequests.every(r => !r.status || r.status === 'new' || r.status === 'open'); const allAccepted = tableRequests.every(r => r.status === 'accepted'); if (allNew) return <button type="button" onClick={() => tableRequests.forEach(r => onCloseRequest(r.id, 'accepted', { assignee: effectiveUserId, assigned_at: new Date().toISOString() }))} disabled={isRequestPending} className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{`${HALL_UI_TEXT.acceptAllRequests} (${tableRequests.length})`}</button>; if (allAccepted) return <button type="button" onClick={() => tableRequests.forEach(r => onCloseRequest(r.id, 'done'))} disabled={isRequestPending} className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-xs font-semibold text-green-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{`${HALL_UI_TEXT.serveAllRequests} (${tableRequests.length})`}</button>; return null; })()}
-                  </div>
-                  <div className="space-y-1.5">
-                    {tableRequests.map(request => {
-                      const ageMin = getAgeMinutes(request.created_date);
-                      const label = REQUEST_TYPE_LABELS[request.request_type] || request.request_type;
-                      const isAccepted = request.status === 'accepted';
-                      const isAssignedToMe = request.assignee === effectiveUserId;
-                      return (
-                        <div key={request.id} className="rounded-lg border border-violet-200 bg-violet-50/80 px-3 py-2">
-                          <div className="flex items-center gap-3">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="truncate text-sm font-medium text-slate-900">{label}</span>
-                                <span className="text-xs text-violet-500 shrink-0">{formatCompactMinutes(ageMin)}</span>
-                                {isAccepted && isAssignedToMe && staffName && <span className="shrink-0 rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-medium text-blue-700">{staffName}</span>}
-                              </div>
-                              {request.comment && <div className="mt-0.5 text-xs text-slate-500 truncate">{request.comment}</div>}
-                            </div>
-                            {onCloseRequest && (isAccepted ? <button type="button" onClick={() => onCloseRequest(request.id, 'done')} disabled={isRequestPending} className="shrink-0 rounded-lg border border-green-200 bg-white px-3 py-2 text-xs font-semibold text-green-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{HALL_UI_TEXT.serveRequest}</button> : <button type="button" onClick={() => onCloseRequest(request.id, 'accepted', { assignee: effectiveUserId, assigned_at: new Date().toISOString() })} disabled={isRequestPending} className="shrink-0 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{HALL_UI_TEXT.acceptRequest}</button>)}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {newOrders.length > 0 && (
-                <div>
-                  <div className="flex items-center justify-between gap-3 mb-2">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-blue-600"><span className="bg-blue-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.new} (${newOrders.length} ${pluralRu(newOrders.length, HALL_UI_TEXT.guests + '\u044C', HALL_UI_TEXT.guests + '\u044F', HALL_UI_TEXT.guests + '\u0435\u0439')} \u00B7 ${newRows.length || newOrders.length} ${pluralRu(newRows.length || newOrders.length, HALL_UI_TEXT.dishes + '\u043E', HALL_UI_TEXT.dishes + '\u0430', HALL_UI_TEXT.dishes)})`}</span></div>
-                    <button type="button" onClick={() => handleOrdersAction(newOrders)} disabled={advanceMutation.isPending || batchInFlight} className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{newOrders.length > 0 && getOrderActionMeta(newOrders[0]).willServe ? HALL_UI_TEXT.serveAll : HALL_UI_TEXT.acceptAll}</button>
-                  </div>
-                  {renderHallRows(newRows, 'blue')}
-                </div>
-              )}
-
-              {inProgressSections.length > 0 && (
-                <div>
-                  <button type="button" onClick={() => setInProgressExpanded(prev => !prev)} className="mb-2 flex w-full items-center justify-between text-left">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 opacity-60">{`${HALL_UI_TEXT.inProgress} (${inProgressOrders.length} ${pluralRu(inProgressOrders.length, HALL_UI_TEXT.guests + '\u044C', HALL_UI_TEXT.guests + '\u044F', HALL_UI_TEXT.guests + '\u0435\u0439')} \u00B7 ${inProgressSections.reduce((sum, section) => sum + section.rowCount, 0)} ${pluralRu(inProgressSections.reduce((sum, section) => sum + section.rowCount, 0), HALL_UI_TEXT.dishes + '\u043E', HALL_UI_TEXT.dishes + '\u0430', HALL_UI_TEXT.dishes)})`}</span>
-                    <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${inProgressExpanded ? 'rotate-180' : ''}`} />
-                  </button>
-                  {inProgressExpanded && (
-                    <div className="space-y-3 opacity-60">
-                      {inProgressSections.map(section => {
-                        const isSubExpanded = !!expandedSubGroups[section.sid];
-                        return (
-                          <div key={section.sid}>
-                            <div className="mb-1.5 flex items-center justify-between gap-3 cursor-pointer" onClick={() => setExpandedSubGroups(prev => ({ ...prev, [section.sid]: !prev[section.sid] }))}>
-                              <div className="flex items-center gap-2 min-w-0">
-                                <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isSubExpanded ? 'rotate-180' : ''}`} />
-                                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 opacity-60">{`${section.label} (${section.rowCount})`}</span>
-                              </div>
-                              <button type="button" onClick={(e) => { e.stopPropagation(); handleOrdersAction(section.orders); }} disabled={advanceMutation.isPending || batchInFlight} className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{section.bulkLabel}</button>
-                            </div>
-                            {isSubExpanded && renderHallRows(section.rows)}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {readyOrders.length > 0 && (
-                <div>
-                  <div className="flex items-center justify-between gap-3 mb-2">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-green-600"><span className="bg-green-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.ready} (${readyOrders.length} ${pluralRu(readyOrders.length, HALL_UI_TEXT.guests + '\u044C', HALL_UI_TEXT.guests + '\u044F', HALL_UI_TEXT.guests + '\u0435\u0439')} \u00B7 ${readyRows.length || readyOrders.length} ${pluralRu(readyRows.length || readyOrders.length, HALL_UI_TEXT.dishes + '\u043E', HALL_UI_TEXT.dishes + '\u0430', HALL_UI_TEXT.dishes)})`}</span></div>
-                    <button type="button" onClick={() => handleOrdersAction(readyOrders)} disabled={advanceMutation.isPending || batchInFlight} className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-xs font-semibold text-green-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{HALL_UI_TEXT.serveAll}</button>
-                  </div>
-                  {renderHallRows(readyRows, 'green')}
-                </div>
-              )}
-
-              {servedOrders.length > 0 && (
-                <div>
-                  <button type="button" onClick={() => setServedExpanded(prev => !prev)} className="mb-2 flex w-full items-center justify-between text-left">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 opacity-60">{`${HALL_UI_TEXT.served} (${servedRows.length || servedOrders.length})`}</span>
-                    <span className="text-xs font-medium text-slate-400">{servedExpanded ? HALL_UI_TEXT.hide : HALL_UI_TEXT.show}</span>
-                  </button>
-                  {servedExpanded && <div className="opacity-60">{renderHallRows(servedRows)}</div>}
-                </div>
-              )}
-
-              {billData && billData.total > 0 && (
-                <div className={`rounded-xl border p-3 ${hasBillRequest ? 'border-violet-300 bg-violet-50/80' : 'border-slate-200 bg-slate-50'}`}>
-                  <button type="button" onClick={() => setBillExpanded(prev => !prev)} className="flex w-full items-start justify-between gap-3 text-left">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">{HALL_UI_TEXT.bill}</div>
-                      <div className="mt-1 text-sm font-semibold text-slate-900">{`${HALL_UI_TEXT.total} ${formatHallMoney(billData.total)}`}</div>
-                      {!billExpanded && <div className="mt-1 text-xs text-slate-500">{`${HALL_UI_TEXT.remaining} ${formatHallMoney(billData.remaining)}`}</div>}
-                    </div>
-                    {billExpanded ? <ChevronUp className="w-4 h-4 text-slate-400 mt-1" /> : <ChevronDown className="w-4 h-4 text-slate-400 mt-1" />}
-                  </button>
-                  {billExpanded && (
-                    <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
-                      {billData.guests.map((guest, idx) => <div key={idx} className="flex items-center justify-between gap-3 text-sm"><span className="text-slate-600">{guest.name}</span><span className="font-medium text-slate-900">{formatHallMoney(guest.total)}</span></div>)}
-                      <div className="border-t border-slate-200 pt-2 space-y-1 text-sm">
-                        <div className="flex items-center justify-between gap-3"><span className="text-slate-500">{HALL_UI_TEXT.paid}</span><span className="font-medium text-slate-700">{formatHallMoney(billData.paid)}</span></div>
-                        <div className="flex items-center justify-between gap-3 font-semibold text-slate-900"><span>{HALL_UI_TEXT.remaining}</span><span>{formatHallMoney(billData.remaining)}</span></div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {onCloseTable && group.orders.length > 0 && (
-                <div className="pt-2 border-t border-slate-200">
-                  <button type="button" onClick={handleCloseTableClick} disabled={!!closeDisabledReason} className={`w-full min-h-[44px] flex items-center justify-center gap-2 font-medium text-sm rounded-lg border transition-all active:scale-[0.99] ${closeDisabledReason ? 'bg-slate-50 text-slate-400 border-slate-200 cursor-not-allowed' : 'bg-red-50 text-red-600 border-red-200 hover:bg-red-100'}`}>
-                    <X className="w-4 h-4" />
-                    {HALL_UI_TEXT.closeTable}
-                  </button>
-                  {closeDisabledReasons.length > 0 && <div className="mt-1 space-y-0.5">{closeDisabledReasons.map((reason, i) => <p key={i} className="text-[10px] text-slate-400 text-center">{reason}</p>)}</div>}
-                </div>
-              )}
-            </React.Fragment>
-          ) : (
-            <React.Fragment>
-              {newOrders.length > 0 && <div><div className="flex items-center justify-between mb-2"><p className="text-[11px] font-bold text-blue-600 uppercase tracking-wider">{`\u041D\u043E\u0432\u044B\u0435 (${newOrders.length})`}</p><button type="button" onClick={() => handleOrdersAction(newOrders)} disabled={advanceMutation.isPending || batchInFlight} className="text-xs font-semibold text-blue-600 bg-blue-50 border border-blue-200 px-3 py-1 rounded min-h-[44px] active:scale-95 disabled:opacity-60">{'\u041F\u0440\u0438\u043D\u044F\u0442\u044C \u0432\u0441\u0435'}</button></div><div className="space-y-2">{newOrders.map(renderLegacyOrderCard)}</div></div>}
-              {readyOrders.length > 0 && <div><div className="flex items-center justify-between mb-2"><p className="text-[11px] font-bold text-green-600 uppercase tracking-wider">{`\u0413\u043E\u0442\u043E\u0432\u043E \u043A \u0432\u044B\u0434\u0430\u0447\u0435 (${readyOrders.length})`}</p><button type="button" onClick={() => handleOrdersAction(readyOrders)} disabled={advanceMutation.isPending || batchInFlight} className="text-xs font-semibold text-green-600 bg-green-50 border border-green-200 px-3 py-1 rounded min-h-[44px] active:scale-95 disabled:opacity-60">{'\u0412\u044B\u0434\u0430\u0442\u044C \u0432\u0441\u0435'}</button></div><div className="space-y-2">{readyOrders.map(renderLegacyOrderCard)}</div></div>}
-              {inProgressOrders.length > 0 && (
-                <div>
-                  <div className="flex items-center justify-between mb-2 cursor-pointer min-h-[44px]" onClick={() => setInProgressExpanded(prev => !prev)}>
-                    <p className="text-[11px] font-bold text-amber-600 uppercase tracking-wider">{`\u0412 \u0440\u0430\u0431\u043E\u0442\u0435 (${inProgressOrders.length})`}</p>
-                    <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${inProgressExpanded ? 'rotate-180' : ''}`} />
-                  </div>
-                  {inProgressExpanded && (
-                    <div className="space-y-3">
-                      {subGroups.map(({ sid, orders, cfg }) => {
-                        const isSubExpanded = !!expandedSubGroups[sid];
-                        const meta = getOrderActionMeta(orders[0]);
-                        const actionName = meta.willServe ? HALL_UI_TEXT.serve : meta.label;
-                        const subGroupLabel = sid === '__null__' ? '\u0412 \u0420\u0410\u0411\u041E\u0422\u0415' : cfg.label;
-                        if (subGroups.length === 1) return <div key={sid} className="space-y-2">{orders.map(renderLegacyOrderCard)}</div>;
-                        return (
-                          <div key={sid}>
-                            <div className="flex items-center justify-between mb-1.5 cursor-pointer min-h-[44px]" onClick={() => setExpandedSubGroups(prev => ({ ...prev, [sid]: !prev[sid] }))}>
-                              <div className="flex items-center gap-2"><ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isSubExpanded ? 'rotate-180' : ''}`} /><span className="text-[11px] font-bold text-amber-600 uppercase tracking-wider">{`${subGroupLabel} (${orders.length})`}</span></div>
-                              <button type="button" onClick={(e) => { e.stopPropagation(); handleOrdersAction(orders); }} disabled={advanceMutation.isPending || batchInFlight} className="text-xs font-semibold text-amber-600 bg-amber-50 border border-amber-200 px-3 py-1 rounded min-h-[36px] active:scale-95 disabled:opacity-60">{`\u0412\u0441\u0435 \u2192 ${actionName}`}</button>
-                            </div>
-                            {isSubExpanded && <div className="space-y-2">{orders.map(renderLegacyOrderCard)}</div>}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-              {contactInfo && (
-                <div className="space-y-2 pt-2 border-t border-slate-200">
-                  {contactInfo.name && <div className="flex items-center gap-2 text-sm"><User className="w-4 h-4 text-slate-400" /><span className="text-slate-700">{contactInfo.name}</span></div>}
-                  {contactInfo.phone && <div className="flex items-center gap-2 text-sm"><Phone className="w-4 h-4 text-slate-400" /><a href={`tel:${contactInfo.phone}`} className="text-blue-600 underline">{contactInfo.phone}</a></div>}
-                  {contactInfo.address && <div className="flex items-center gap-2 text-sm"><MapPin className="w-4 h-4 text-slate-400" /><span className="text-slate-600">{contactInfo.address}</span></div>}
-                </div>
-              )}
-            </React.Fragment>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-*/
-
-function RateLimitScreen({ onRetry }) {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-100 p-6">
-      <Card className="max-w-md w-full border-amber-200 bg-amber-50">
-        <CardContent className="p-6 text-center space-y-4">
-          <div className="w-12 h-12 mx-auto rounded-full bg-amber-100 flex items-center justify-center">
-            <AlertTriangle className="w-6 h-6 text-amber-600" />
-          </div>
-          <div className="text-xl font-bold text-slate-900">{'\u0421\u043B\u0438\u0448\u043A\u043E\u043C \u043C\u043D\u043E\u0433\u043E \u0437\u0430\u043F\u0440\u043E\u0441\u043E\u0432'}</div>
-          <div className="text-sm text-slate-600">{'\u0421\u0435\u0440\u0432\u0435\u0440 \u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E \u043E\u0433\u0440\u0430\u043D\u0438\u0447\u0438\u043B \u0434\u043E\u0441\u0442\u0443\u043F. \u041F\u043E\u0434\u043E\u0436\u0434\u0438\u0442\u0435 \u043C\u0438\u043D\u0443\u0442\u0443 \u0438 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0441\u043D\u043E\u0432\u0430.'}</div>
-          <Button onClick={onRetry} className="w-full bg-amber-600 hover:bg-amber-700 text-white">
-            <RefreshCcw className="w-4 h-4 mr-2" />
-            {'\u041F\u043E\u043F\u0440\u043E\u0431\u043E\u0432\u0430\u0442\u044C \u0441\u043D\u043E\u0432\u0430'}
-          </Button>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-function LockedScreen() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-100 p-6">
-      <Card className="max-w-md w-full border-slate-200">
-        <CardContent className="p-6 text-center space-y-3">
-          <div className="text-xl font-bold text-slate-900">{'\u0421\u0441\u044B\u043B\u043A\u0430 \u0437\u0430\u043D\u044F\u0442\u0430'}</div>
-          <div className="text-sm text-slate-600">{'\u042D\u0442\u0430 \u0441\u0441\u044B\u043B\u043A\u0430 \u043E\u0444\u0438\u0446\u0438\u0430\u043D\u0442\u0430 \u0443\u0436\u0435 \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0435\u0442\u0441\u044F \u043D\u0430 \u0434\u0440\u0443\u0433\u043E\u043C \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0435.'}</div>
-          <div className="text-xs text-slate-500">{'\u041F\u043E\u043F\u0440\u043E\u0441\u0438\u0442\u0435 \u043C\u0435\u043D\u0435\u0434\u0436\u0435\u0440\u0430 \u043F\u0435\u0440\u0435\u0432\u044B\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u0441\u0441\u044B\u043B\u043A\u0443 \u0432 \u043A\u0430\u0431\u0438\u043D\u0435\u0442\u0435.'}</div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-function BindingScreen() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-100 p-6">
-      <Card className="max-w-md w-full border-slate-200">
-        <CardContent className="p-6 text-center space-y-3">
-          <div className="text-xl font-bold text-slate-900">{'\u0410\u043A\u0442\u0438\u0432\u0430\u0446\u0438\u044F...'}</div>
-          <div className="text-sm text-slate-600">{'\u041F\u0440\u0438\u0432\u044F\u0437\u044B\u0432\u0430\u0435\u043C \u0441\u0441\u044B\u043B\u043A\u0443 \u043A \u044D\u0442\u043E\u043C\u0443 \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0443.'}</div>
-          <div className="flex justify-center pt-2">
-            <Loader2 className="w-6 h-6 animate-spin text-slate-400" />
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-function IconToggle({ icon: Icon, label, count, selected, onClick, tone = "neutral", countAsIcon = false }) {
-  const base = "flex flex-col items-center justify-center rounded-xl border transition-all select-none active:scale-[0.97]";
-  const size = "flex-1 min-w-[52px] max-w-[120px] h-14";
-  const isEmpty = count === 0;
-
-  let cls = "";
-  if (tone === "neutral") {
-    cls = selected
-      ? (isEmpty ? "bg-slate-600 text-slate-300 border-slate-600" : "bg-slate-900 text-white border-slate-900")
-      : (isEmpty ? "bg-white text-slate-300 border-slate-200" : "bg-white text-slate-600 border-slate-200");
-  } else if (tone === "indigo") {
-    cls = selected
-      ? (isEmpty ? "bg-indigo-100/50 text-indigo-300 border-indigo-200" : "bg-indigo-50 text-indigo-700 border-indigo-300 ring-1 ring-indigo-200")
-      : (isEmpty ? "bg-white text-slate-300 border-slate-200" : "bg-white text-slate-500 border-slate-200");
-  } else if (tone === "fuchsia") {
-    cls = selected
-      ? (isEmpty ? "bg-fuchsia-100/50 text-fuchsia-300 border-fuchsia-200" : "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-300 ring-1 ring-fuchsia-200")
-      : (isEmpty ? "bg-white text-slate-300 border-slate-200" : "bg-white text-slate-500 border-slate-200");
-  } else {
-    cls = selected
-      ? (isEmpty ? "bg-teal-100/50 text-teal-300 border-teal-200" : "bg-teal-50 text-teal-700 border-teal-300 ring-1 ring-teal-200")
-      : (isEmpty ? "bg-white text-slate-300 border-slate-200" : "bg-white text-slate-500 border-slate-200");
-  }
-
-  return (
-    <button type="button" onClick={onClick} className={`${base} ${size} ${cls}`} aria-pressed={selected}>
-      {countAsIcon ? (
-        <span className={`text-xl font-bold leading-none ${isEmpty && selected ? "opacity-60" : ""}`}>{count}</span>
-      ) : (
-        <React.Fragment>
-          <Icon className="w-5 h-5" />
-          <span className="text-[10px] leading-tight opacity-70 mt-0.5">{count}</span>
-        </React.Fragment>
-      )}
-      <span className="text-[10px] leading-tight mt-1 font-medium">{label}</span>
-    </button>
-  );
-}
-
-function RequestCard({ request, tableData, onAction, isPending, isFavorite, onToggleFavorite }) {
-  const typeLabel = REQUEST_TYPE_LABELS[request.request_type] || request.request_type;
-  const reqTableId = getLinkId(request.table);
-  const tableLabel = reqTableId && tableData ? `\u0421\u0442\u043E\u043B ${tableData.name}` : request.table ? '\u0421\u0442\u043E\u043B ...' : '\u2014';
-  const statusLabel = request.status === "new" ? '\u041D\u043E\u0432\u044B\u0439' : '\u0412 \u0440\u0430\u0431\u043E\u0442\u0435';
-  const statusBadgeClass = request.status === "new" ? "bg-blue-50 text-blue-700 border-blue-200" : "bg-yellow-50 text-yellow-700 border-yellow-200";
-  const actionLabel = request.status === "new" ? '\u0412 \u0440\u0430\u0431\u043E\u0442\u0443' : '\u0413\u043E\u0442\u043E\u0432\u043E';
-
-  return (
-    <div className="bg-white border border-slate-200 rounded-lg p-3 mb-2 shadow-sm">
-      <div className="flex justify-between items-start mb-1">
-        <div className="flex items-center gap-2">
-          <Bell className="w-4 h-4 text-indigo-600" />
-          <span className="font-semibold text-slate-900 text-sm">{typeLabel}</span>
-          <button
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleFavorite('request', request.id);
-            }}
-            className="p-1 -m-1 active:scale-90"
-            aria-label={isFavorite ? '\u0423\u0431\u0440\u0430\u0442\u044C \u0438\u0437 \u0438\u0437\u0431\u0440\u0430\u043D\u043D\u043E\u0433\u043E' : '\u0412 \u0438\u0437\u0431\u0440\u0430\u043D\u043D\u043E\u0435'}
-          >
-            <Star className={`w-4 h-4 ${isFavorite ? "fill-yellow-400 text-yellow-400" : "text-slate-300"}`} />
-          </button>
-        </div>
-        <span className="text-[10px] text-slate-400">{formatRelativeTime(request.created_date)}</span>
-      </div>
-      <div className="text-xs text-slate-500 mb-2">{tableLabel}</div>
-      {request.comment && <div className="text-xs bg-slate-50 text-slate-600 p-2 rounded mb-2 border border-slate-100">{request.comment}</div>}
-      <div className="flex items-center justify-between">
-        <Badge variant="outline" className={`text-[10px] ${statusBadgeClass}`}>{statusLabel}</Badge>
-        <Button size="sm" onClick={onAction} disabled={isPending} className="h-7 px-3 text-xs bg-indigo-600 hover:bg-indigo-700 text-white">
-          {isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : actionLabel}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function OrderCard({
-  order,
-  tableData,
-  isFavorite,
-  onToggleFavorite,
-  disableServe,
-  onMutate,
-  effectiveUserId,
-  isNotified,
-  onClearNotified,
-  getStatusConfig,
-  isKitchen,
-  guestsMap,
-  onCloseTable,
-}) {
-  const queryClient = useQueryClient();
-  const [itemsOpen, setItemsOpen] = useState(false);
-  const tableId = getLinkId(order.table);
-  const tableSessionId = getLinkId(order.table_session);
-  const guestId = getLinkId(order.guest);
-  const { data: items } = useQuery({
-    queryKey: ["orderItems", order.id],
-    queryFn: () => base44.entities.OrderItem.filter({ order: order.id }),
-    staleTime: 30000,
-    retry: shouldRetry,
-    enabled: itemsOpen,
-  });
-  const statusConfig = getStatusConfig(order);
-  const updateStatusMutation = useMutation({
-    mutationFn: ({ id, payload }) => base44.entities.Order.update(id, payload),
-    onMutate: async ({ id, payload }) => {
-      if (onMutate) onMutate(id, payload.status || payload.stage_id);
-      await queryClient.cancelQueries({ queryKey: ["orders"] });
-      const prev = queryClient.getQueriesData({ queryKey: ["orders"] });
-      queryClient.setQueriesData({ queryKey: ["orders"] }, (old) => Array.isArray(old) ? old.map((row) => (row.id === id ? { ...row, ...payload } : row)) : old);
-      return { prev };
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) ctx.prev.forEach(([key, data]) => queryClient.setQueryData(key, data));
-    },
-    onSettled: (_data, _err, vars) => {
-      if (vars?.__batch) return;
-      queryClient.invalidateQueries({ queryKey: ["orders"] });
-    },
-  });
-
-  const handleAction = (event) => {
-    event.stopPropagation();
-    const payload = {};
-    if (statusConfig.nextStageId) {
-      payload.stage_id = statusConfig.nextStageId;
-      if (statusConfig.derivedNextStatus) payload.status = statusConfig.derivedNextStatus;
-    } else if (statusConfig.nextStatus) {
-      payload.status = statusConfig.nextStatus;
-    } else if (statusConfig.isFinishStage) {
-      payload.status = "served";
-    } else {
-      return;
-    }
-    if ((order.status === "new" || statusConfig.isFirstStage) && effectiveUserId && !getAssigneeId(order)) {
-      payload.assignee = effectiveUserId;
-      payload.assigned_at = new Date().toISOString();
-    }
-    if (onClearNotified) onClearNotified(order.id);
-    updateStatusMutation.mutate({ id: order.id, payload });
-  };
-
-  const typeConfig = TYPE_THEME[order.order_type] || TYPE_THEME.hall;
-  const TypeIcon = typeConfig.icon;
-  const badgeStyle = statusConfig.color ? { backgroundColor: `${statusConfig.color}20`, borderColor: statusConfig.color, color: statusConfig.color } : undefined;
-  const guest = guestId && guestsMap ? guestsMap[guestId] : null;
-  const mainText = order.order_type === "hall"
-    ? (tableId && tableData ? `\u0421\u0442\u043E\u043B ${tableData.name}` : '\u0421\u0442\u043E\u043B \u043D\u0435 \u0443\u043A\u0430\u0437\u0430\u043D')
-    : order.order_type === "pickup"
-      ? '\u0421\u0430\u043C\u043E\u0432\u044B\u0432\u043E\u0437'
-      : '\u0414\u043E\u0441\u0442\u0430\u0432\u043A\u0430';
-  const secondaryText = order.order_type === "hall"
-    ? tableData?.zone_name
-    : order.order_type === "pickup"
-      ? [order.client_name, order.client_phone].filter(Boolean).join(", ")
-      : order.delivery_address;
-  const showActionButton = !!(statusConfig.nextStageId || statusConfig.nextStatus) || !!(statusConfig.actionLabel && !statusConfig.isFinishStage);
-  const isServeStep = statusConfig.nextStatus === "served" || statusConfig.isFinishStage;
-  const actionDisabled = updateStatusMutation.isPending || (disableServe && isServeStep);
-  const ctaClass = order.status === "ready" || statusConfig.isFinishStage ? "bg-green-600 hover:bg-green-700 ring-2 ring-green-400 ring-offset-1" : order.status === "new" || statusConfig.isFirstStage ? "bg-blue-600 hover:bg-blue-700" : "bg-indigo-600 hover:bg-indigo-700";
-
-  return (
-    <Card className="mb-3 overflow-hidden relative bg-white border-slate-200 border-l-0 rounded-l-md cursor-pointer" onClick={() => setItemsOpen((prev) => !prev)}>
-      <div className={`absolute left-0 top-0 bottom-0 w-1.5 ${typeConfig.stripeClass}`} />
-      <CardContent className="p-3 pl-4">
-        <div className="flex justify-between items-start mb-2">
-          <div className="flex-1 min-w-0 mr-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-bold text-base text-slate-900">{mainText}</span>
-              {!isKitchen && order.order_number && <span className="text-sm text-gray-500 bg-gray-100 px-2 py-0.5 rounded">{order.order_number}</span>}
-              <Badge variant="outline" className={`text-[9px] px-1 py-0 h-4 gap-0.5 ${typeConfig.badgeClass}`}>
-                <TypeIcon className="w-3 h-3" />
-                {typeConfig.label}
-              </Badge>
-              {order.order_type === "hall" && tableId && (
-                <button onClick={(event) => { event.stopPropagation(); onToggleFavorite('table', tableId); }} className="p-1.5 -m-1 active:scale-90" aria-label={isFavorite ? '\u0423\u0431\u0440\u0430\u0442\u044C \u0438\u0437 \u0438\u0437\u0431\u0440\u0430\u043D\u043D\u043E\u0433\u043E' : '\u0412 \u0438\u0437\u0431\u0440\u0430\u043D\u043D\u043E\u0435'}>
-                  <Star className={`w-4 h-4 ${isFavorite ? "fill-yellow-400 text-yellow-400" : "text-slate-300"}`} />
-                </button>
-              )}
-            </div>
-            {!isKitchen && guest && <span className="inline-block mt-1 text-sm bg-blue-50 text-blue-700 px-2 py-0.5 rounded">{getGuestDisplayName(guest)}</span>}
-            {secondaryText && <div className="text-xs text-slate-500 truncate mt-0.5">{secondaryText}</div>}
-          </div>
-          <div className="text-[10px] text-slate-400 whitespace-nowrap flex items-center gap-1 bg-white/60 px-1.5 py-0.5 rounded border border-slate-100">
-            {isNotified && <Sparkles className="w-3 h-3 text-orange-500 animate-pulse" />}
-            <Clock className="w-3 h-3" />
-            {formatRelativeTime(order.created_date)}
-          </div>
-        </div>
-        <div className="mb-3 space-y-1">
-          {itemsOpen ? (
-            items ? items.slice(0, 5).map((item, idx) => (
-              <div key={item.id || idx} className="text-sm text-slate-800">
-                <span className="font-semibold mr-1">{item.quantity}{'\u00D7'}</span>
-                {item.dish_name}
-              </div>
-            )) : <div className="flex items-center gap-1 text-xs text-slate-400"><Loader2 className="w-3 h-3 animate-spin" />{'\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0430'}</div>
-          ) : (
-            <div className="text-xs text-slate-400">{'\u041D\u0430\u0436\u043C\u0438\u0442\u0435, \u0447\u0442\u043E\u0431\u044B \u043F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u043F\u043E\u0437\u0438\u0446\u0438\u0438'}</div>
-          )}
-        </div>
-        {order.comment && <div className="mb-3 text-xs bg-yellow-50 text-yellow-800 p-2 rounded border border-yellow-100"><span className="font-semibold">{'\u041A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0439:'}</span> {order.comment}</div>}
-        <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 gap-2">
-          <Badge variant="outline" className={`text-xs px-2 py-0.5 ${statusConfig.badgeClass || ""}`} style={badgeStyle}>{statusConfig.label}</Badge>
-          <div className="flex items-center gap-2">
-            {!isKitchen && order.order_type === "hall" && tableSessionId && onCloseTable && (
-              <Button variant="outline" size="sm" onClick={(event) => { event.stopPropagation(); onCloseTable(tableSessionId, tableData?.name || '\u0441\u0442\u043E\u043B', tableId); }} className="h-8 px-2 text-xs text-red-600 border-red-200 hover:bg-red-50">
-                <X className="h-3 w-3 mr-1" />
-                {'\u0417\u0430\u043A\u0440\u044B\u0442\u044C \u0441\u0442\u043E\u043B'}
-              </Button>
-            )}
-            {showActionButton && statusConfig.actionLabel && (
-              <Button onClick={handleAction} disabled={actionDisabled} className={`text-white font-medium px-4 h-9 min-w-[100px] ${ctaClass}`}>
-                {updateStatusMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : statusConfig.actionLabel}
-              </Button>
-            )}
-          </div>
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
 // pluralRu moved to @/components/_shared/i18n/pluralizeRu (RF-1 Bundle 4, S434)
 // Imported as `pluralRu` alias above to preserve callsite signatures.
-
-function OrderGroupCard({
-  group,
-  isExpanded,
-  onToggleExpand,
-  isHighlighted,
-  isFavorite,
-  onToggleFavorite,
-  getStatusConfig,
-  guestsMap,
-  effectiveUserId,
-  onMutate,
-  onCloseTable,
-  overdueMinutes,
-  notifiedOrderIds,
-  onClearNotified,
-  tableMap,
-  activeRequests,
-  onCloseAllOrders,
-  onCloseRequest,
-  onBatchCloseRequestAsync = () => Promise.resolve(),
-  orderStages = [],
-  setUndoToast,
-  undoToast,
-  staffName,
-  isRequestPending,
-}) {
-  const queryClient = useQueryClient();
-  const tableId = group.type === "table" ? group.id : null;
-  const tableData = tableId ? tableMap[tableId] : null;
-  const tableStatus = computeTableStatus(group, activeRequests, getStatusConfig);
-  const style = TABLE_STATUS_STYLES[tableStatus] || TABLE_STATUS_STYLES.PREPARING;
-  const isWaiterOpened = isWaiterOpenedTable(group);
-
-  const workOrders = useMemo(
-    () => group.orders.filter((order) => !["served", "closed", "cancelled"].includes(order.status)),
-    [group.orders]
-  );
-  const newOrders = useMemo(() => workOrders.filter((order) => getStatusConfig(order).isFirstStage), [workOrders, getStatusConfig]);
-  const readyOrders = useMemo(() => workOrders.filter((order) => {
-    const config = getStatusConfig(order);
-    return !config.isFirstStage && config.isFinishStage;
-  }), [workOrders, getStatusConfig]);
-  const inProgressOrders = useMemo(() => workOrders.filter((order) => {
-    const config = getStatusConfig(order);
-    return !config.isFirstStage && !config.isFinishStage;
-  }), [workOrders, getStatusConfig]);
-
-  const subGroups = useMemo(() => {
-    const bucket = {};
-    inProgressOrders.forEach((order) => {
-      const sid = getLinkId(order.stage_id) || "__null__";
-      if (!bucket[sid]) bucket[sid] = [];
-      bucket[sid].push(order);
-    });
-
-    const getStageIndex = (sid) => {
-      if (sid === "__null__") return Number.MAX_SAFE_INTEGER;
-      const index = orderStages.findIndex((stage) => getLinkId(stage.id) === sid);
-      return index >= 0 ? index : Number.MAX_SAFE_INTEGER - 1;
-    };
-
-    return Object.entries(bucket)
-      .map(([sid, orders]) => ({ sid, orders, cfg: getStatusConfig(orders[0]) }))
-      .sort((a, b) => getStageIndex(a.sid) - getStageIndex(b.sid));
-  }, [getStatusConfig, inProgressOrders, orderStages]);
-
-  const itemResults = useQueries({
-    queries: group.orders.map((order) => ({
-      queryKey: ["orderItems", order.id],
-      queryFn: () => base44.entities.OrderItem.filter({ order: order.id }),
-      staleTime: 60000,
-      retry: shouldRetry,
-      enabled: isExpanded,
-    })),
-  });
-
-  const { data: servedOrders = [] } = useQuery({
-    queryKey: ["servedOrders", group.id],
-    queryFn: () => base44.entities.Order.filter({ table: group.id, status: "served" }),
-    enabled: isExpanded && group.type === "table",
-    staleTime: 30000,
-  });
-
-  const [billExpanded, setBillExpanded] = useState(false);
-  const [inProgressExpanded, setInProgressExpanded] = useState(true);
-  const [expandedSubGroups, setExpandedSubGroups] = useState({});
-  const [servedExpanded, setServedExpanded] = useState(false);
-  const [ownerHintVisible, setOwnerHintVisible] = useState(false);
-  const ownerHintTimerRef = useRef(null);
-  const requestsSectionRef = useRef(null);
-  const newSectionRef = useRef(null);
-  const inProgressSectionRefs = useRef({});
-  const readySectionRef = useRef(null);
-
-  const scrollToSection = useCallback((kind, sid) => {
-    if (kind === 'inProgress' && sid && inProgressSectionRefs.current[sid]) {
-      inProgressSectionRefs.current[sid].scrollIntoView({ behavior: "smooth", block: "nearest" });
-      return;
-    }
-    const refMap = {
-      requests: requestsSectionRef,
-      new: newSectionRef,
-      ready: readySectionRef,
-    };
-    const ref = refMap[kind];
-    if (ref?.current) {
-      ref.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  }, []);
-
-  const servedItemResults = useQueries({
-    queries: servedOrders.map((order) => ({
-      queryKey: ["orderItems", order.id],
-      queryFn: () => base44.entities.OrderItem.filter({ order: order.id }),
-      staleTime: 60000,
-      retry: shouldRetry,
-      enabled: isExpanded && servedExpanded && group.type === "table",
-    })),
-  });
-
-  useEffect(() => () => ownerHintTimerRef.current && clearTimeout(ownerHintTimerRef.current), []);
-
-  useEffect(() => {
-    if (!inProgressExpanded) {
-      setExpandedSubGroups({});
-      return;
-    }
-    if (subGroups.length > 0) {
-      setExpandedSubGroups((prev) => (Object.keys(prev).length > 0 ? prev : { [subGroups[0].sid]: true }));
-    }
-  }, [inProgressExpanded, subGroups]);
-
-  const itemsByOrder = useMemo(() => {
-    const map = {};
-    group.orders.forEach((order, index) => {
-      if (itemResults[index]?.data) map[order.id] = itemResults[index].data;
-    });
-    return map;
-  }, [group.orders, itemResults]);
-
-  const servedItemsByOrder = useMemo(() => {
-    const map = {};
-    servedOrders.forEach((order, index) => {
-      if (servedItemResults[index]?.data) map[order.id] = servedItemResults[index].data;
-    });
-    return map;
-  }, [servedItemResults, servedOrders]);
-
-  const oldestOrderTs = useMemo(() => {
-    if (!group.orders.length) return null;
-    return Math.min(...group.orders.map((order) => safeParseDate(order.created_date).getTime()));
-  }, [group.orders]);
-  const elapsedMin = oldestOrderTs ? Math.max(0, Math.floor((Date.now() - oldestOrderTs) / 60000)) : 0;
-  const elapsedLabel = formatCompactMinutes(elapsedMin);
-  const isOverdue = newOrders.length > 0 && elapsedMin > (overdueMinutes || 10);
-
-  const tableRequests = useMemo(() => {
-    if (group.type !== "table") return [];
-    return (activeRequests || []).filter((request) => getLinkId(request.table) === group.id);
-  }, [activeRequests, group.id, group.type]);
-
-  const hasBillRequest = tableRequests.some((request) => request.request_type === "bill");
-  const channelType = group.type === "table" ? "hall" : group.type;
-  const channelConfig = TYPE_THEME[channelType] || TYPE_THEME.hall;
-  const ChannelIcon = channelConfig.icon;
-  const identifier = useMemo(() => {
-    if (group.type === "table") {
-      if (tableData?.name) {
-        return String(tableData.name).startsWith('\u0421\u0442\u043E\u043B') ? tableData.name : `\u0421\u0442\u043E\u043B ${tableData.name}`;
-      }
-      return group.displayName;
-    }
-    const order = group.orders[0];
-    const prefix = group.type === "pickup" ? "\u0421\u0412" : "\u0414\u041E\u0421";
-    return `\u0417\u0430\u043A\u0430\u0437 ${prefix}-${order?.order_number || order?.id?.slice(-3) || "???"}`;
-  }, [group.displayName, group.orders, group.type, tableData?.name]);
-  const compactTableLabel = stripTablePrefix(identifier) || group.displayName || "?";
-  const statusLabel = group.type === "table" ? style.label : (group.orders[0] ? getStatusConfig(group.orders[0]).label : "");
-  const contactInfo = group.type !== "table"
-    ? (() => {
-        const order = group.orders[0];
-        return order ? { name: order.client_name, phone: order.client_phone, address: order.delivery_address } : null;
-      })()
-    : null;
-
-  const batchInFlightRef = useRef(false);
-  const [batchInFlight, setBatchInFlight] = useState(false);
-
-  const advanceMutation = useMutation({
-    mutationFn: ({ id, payload }) => base44.entities.Order.update(id, payload),
-    onMutate: async ({ id, payload }) => {
-      if (onMutate) onMutate(id, payload.status || payload.stage_id);
-      await queryClient.cancelQueries({ queryKey: ["orders"] });
-      const prev = queryClient.getQueriesData({ queryKey: ["orders"] });
-      queryClient.setQueriesData({ queryKey: ["orders"] }, (old) => Array.isArray(old) ? old.map((row) => (row.id === id ? { ...row, ...payload } : row)) : old);
-      return { prev };
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) ctx.prev.forEach(([key, data]) => queryClient.setQueryData(key, data));
-    },
-    onSettled: (_data, _err, vars) => {
-      if (vars?.__batch) return;
-      queryClient.invalidateQueries({ queryKey: ["orders"] });
-      queryClient.invalidateQueries({ queryKey: ["servedOrders", group.id] });
-    },
-  });
-
-  const buildAdvancePayload = useCallback((order) => {
-    const config = getStatusConfig(order);
-    const payload = {};
-    if (config.nextStageId) {
-      payload.stage_id = config.nextStageId;
-      if (config.derivedNextStatus) payload.status = config.derivedNextStatus;
-    } else if (config.nextStatus) {
-      payload.status = config.nextStatus;
-    } else if (config.isFinishStage) {
-      payload.status = "served";
-    } else {
-      return null;
-    }
-    if (config.isFirstStage && effectiveUserId && !getAssigneeId(order)) {
-      payload.assignee = effectiveUserId;
-      payload.assigned_at = new Date().toISOString();
-    }
-    return payload;
-  }, [effectiveUserId, getStatusConfig]);
-
-  const startUndoWindow = useCallback((orders, rowId) => {
-    if (!setUndoToast || orders.length === 0) return;
-    const snapshots = orders.map((order) => ({ orderId: order.id, prevStatus: order.status, prevStageId: getLinkId(order.stage_id) }));
-    setUndoToast((prev) => {
-      if (prev?.timerId) clearTimeout(prev.timerId);
-      const timerId = setTimeout(() => setUndoToast(null), 3000);
-      return {
-        snapshots,
-        timerId,
-        orderId: orders[orders.length - 1].id,
-        rowId,
-        label: HALL_UI_TEXT.undoLabel,
-        onUndo: async () => {
-          await runBatchSequential(snapshots, async ({ orderId, prevStatus, prevStageId }) => {
-            const payload = { status: prevStatus };
-            if (prevStageId) payload.stage_id = prevStageId;
-            return advanceMutation.mutateAsync({ id: orderId, payload, __batch: true });
-          });
-          queryClient.invalidateQueries({ queryKey: ["orders"] });
-          queryClient.invalidateQueries({ queryKey: ["servedOrders", group.id] });
-        },
-      };
-    });
-  }, [advanceMutation, setUndoToast]);
-
-  const getOrderActionMeta = useCallback((order) => {
-    const config = getStatusConfig(order);
-    const nextLabel = (config.actionLabel || "").replace(/^\u2192\s*/, "");
-    const willServe = config.isFinishStage || config.derivedNextStatus === "served" || config.nextStatus === "served";
-    return {
-      config,
-      nextLabel,
-      willServe,
-      rowLabel: willServe ? HALL_UI_TEXT.serve : config.isFirstStage ? HALL_UI_TEXT.accept : `\u2192 ${nextLabel}`,
-      bulkLabel: willServe ? HALL_UI_TEXT.serveAll : config.isFirstStage ? HALL_UI_TEXT.acceptAll : `\u0412\u0441\u0435 \u2192 ${nextLabel}`,
-    };
-  }, [getStatusConfig]);
-
-  const handleOrdersAction = useCallback(async (orders, rowId) => {
-    if (advanceMutation.isPending || batchInFlightRef.current) return;
-    const actionable = orders.map((order) => ({ order, payload: buildAdvancePayload(order), meta: getOrderActionMeta(order) })).filter((entry) => entry.payload);
-    if (actionable.length === 0) return;
-    batchInFlightRef.current = true;
-    setBatchInFlight(true);
-    try {
-      await runBatchSequential(actionable, async ({ order, payload }) => {
-        if (onClearNotified) onClearNotified(order.id);
-        return advanceMutation.mutateAsync({ id: order.id, payload, __batch: true });
-      });
-      queryClient.invalidateQueries({ queryKey: ["orders"] });
-      queryClient.invalidateQueries({ queryKey: ["servedOrders", group.id] });
-      if (actionable.every(({ meta }) => meta.willServe)) {
-        startUndoWindow(actionable.map(({ order }) => order), rowId);
-      }
-    } finally {
-      batchInFlightRef.current = false;
-      setBatchInFlight(false);
-    }
-  }, [advanceMutation, buildAdvancePayload, getOrderActionMeta, onClearNotified, startUndoWindow, queryClient, group.id]);
-  const handleSingleAction = useCallback((order, rowId) => handleOrdersAction([order], rowId), [handleOrdersAction]);
-
-  const guestName = useCallback((order) => {
-    const guestId = getLinkId(order.guest);
-    const guest = guestId && guestsMap ? guestsMap[guestId] : null;
-    if (guest) return getGuestDisplayName(guest);
-    if (order.client_name) return order.client_name;
-    return '\u0413\u043E\u0441\u0442\u044C';
-  }, [guestsMap]);
-  const guestMarker = useCallback((order) => {
-    const label = guestName(order);
-    const marker = extractGuestMarker(label);
-    return marker ? `\uD83D\uDC64${marker}` : label;
-  }, [guestName]);
-
-  const billData = useMemo(() => {
-    if (group.type !== "table") return null;
-    const guests = {};
-    let total = 0;
-    group.orders.filter((order) => order.status !== "cancelled").forEach((order) => {
-      const gid = getLinkId(order.guest) || "__default";
-      if (!guests[gid]) {
-        const guest = gid !== "__default" && guestsMap ? guestsMap[gid] : null;
-        const label = guest ? getGuestDisplayName(guest) : '\u0413\u043E\u0441\u0442\u044C';
-        guests[gid] = { id: gid, name: label, marker: extractGuestMarker(label), total: 0 };
-      }
-      guests[gid].total += Number(order.total_amount || 0);
-      total += Number(order.total_amount || 0);
-    });
-    return {
-      guests: Object.values(guests).sort((a, b) => {
-        const aMarker = Number(a.marker || Number.MAX_SAFE_INTEGER);
-        const bMarker = Number(b.marker || Number.MAX_SAFE_INTEGER);
-        if (aMarker !== bMarker) return aMarker - bMarker;
-        return String(a.name || "").localeCompare(String(b.name || ""));
-      }),
-      total,
-      paid: 0,
-      remaining: total,
-    };
-  }, [group.orders, group.type, guestsMap]);
-
-  const countRows = useCallback((rows, fallback) => {
-    const count = rows.filter((row) => !row.loading).length;
-    return count > 0 ? count : fallback;
-  }, []);
-  const getOldestAgeMinutes = useCallback((entries, getDate) => {
-    if (!entries.length) return null;
-    const oldest = Math.min(...entries.map((entry) => safeParseDate(getDate(entry)).getTime()));
-    return Math.max(0, Math.floor((Date.now() - oldest) / 60000));
-  }, []);
-
-  const buildHallRows = useCallback((orders, { served = false } = {}) => {
-    return orders.flatMap((order) => {
-      const orderItems = served ? servedItemsByOrder[order.id] : itemsByOrder[order.id];
-      const meta = getOrderActionMeta(order);
-      const secondary = guestMarker(order);
-      const timeLabel = served ? formatClockTime(order.updated_date || order.created_date) : null;
-      if (!orderItems || orderItems.length === 0) {
-        return [{ id: `${order.id}:${served ? "served" : "active"}:loading`, order, primary: HALL_UI_TEXT.loading, secondary, actionLabel: served ? null : meta.rowLabel, willServe: meta.willServe, loading: true, timeLabel }];
-      }
-      return orderItems.map((item, index) => ({ id: `${order.id}:${item.id || index}`, order, primary: `${item.dish_name || HALL_UI_TEXT.loading} \u00D7${item.quantity || 1}`, secondary, actionLabel: served ? null : meta.rowLabel, willServe: meta.willServe, loading: false, timeLabel }));
-    });
-  }, [getOrderActionMeta, guestMarker, itemsByOrder, servedItemsByOrder]);
-
-  const newRows = useMemo(() => buildHallRows(newOrders), [buildHallRows, newOrders]);
-  const readyRows = useMemo(() => buildHallRows(readyOrders), [buildHallRows, readyOrders]);
-  const servedRows = useMemo(() => buildHallRows(servedOrders, { served: true }), [buildHallRows, servedOrders]);
-  const requestSummary = tableRequests.length > 0 ? { key: "requests", kind: "requests", icon: Bell, label: null, count: tableRequests.length, ageMin: getOldestAgeMinutes(tableRequests, (request) => request.created_date) || 0 } : null;
-  const newSummary = newOrders.length > 0 ? { key: "new", kind: "new", icon: null, label: HALL_UI_TEXT.newShort, count: countRows(newRows, newOrders.length), ageMin: getOldestAgeMinutes(newOrders, (order) => order.created_date) || 0 } : null;
-  const readySummary = readyOrders.length > 0 ? { key: "ready", kind: "ready", icon: null, label: HALL_UI_TEXT.readyShort, count: countRows(readyRows, readyOrders.length), ageMin: getOldestAgeMinutes(readyOrders, (order) => order.stage_entered_at || order.created_date) || 0 } : null;
-  const hallSummaryItems = [requestSummary, newSummary, readySummary].filter(Boolean);
-
-  const inProgressSections = useMemo(() => subGroups.map(({ sid, orders, cfg }) => {
-    const rows = buildHallRows(orders);
-    const actionMeta = getOrderActionMeta(orders[0]);
-    return { sid, orders, rows, rowCount: countRows(rows, orders.length), label: sid === "__null__" ? HALL_UI_TEXT.inProgress : cfg.label, bulkLabel: actionMeta.bulkLabel };
-  }).filter((section) => section.orders.length > 0), [buildHallRows, countRows, getOrderActionMeta, subGroups]);
-
-  const jumpChips = [
-    tableRequests.length > 0 && { label: HALL_UI_TEXT.requestsShort, count: tableRequests.length, kind: "requests", tone: "red" },
-    newOrders.length > 0 && { label: HALL_UI_TEXT.newShort, count: countRows(newRows, newOrders.length), kind: "new", tone: "blue" },
-    ...inProgressSections.map(section => ({ label: section.label, count: section.rowCount, kind: "inProgress", sid: section.sid, tone: "amber" })),
-    readyOrders.length > 0 && { label: HALL_UI_TEXT.readyShort, count: countRows(readyRows, readyOrders.length), kind: "ready", tone: "green" },
-    billData && billData.total > 0 && { label: HALL_UI_TEXT.bill, count: formatHallMoney(billData.total), kind: "bill", tone: "gray" },
-  ].filter(Boolean);
-
-  const scsChips = useMemo(() => {
-    const chips = [];
-    if (readyOrders.length > 0) {
-      const ageMin = getOldestAgeMinutes(readyOrders, o => o.stage_entered_at || o.created_date) || 0;
-      chips.push({ key: 'ready', label: '\u0413\u043E\u0442\u043E\u0432\u043E', count: readyOrders.length, ageMin, isActionable: true, tone: 'green' });
-    }
-    if (tableRequests.length > 0) {
-      const ageMin = getOldestAgeMinutes(tableRequests, r => r.created_date) || 0;
-      chips.push({ key: 'requests', label: '\u0417\u0430\u043F\u0440\u043E\u0441\u044B', count: tableRequests.length, ageMin, isActionable: true, tone: 'red' });
-    }
-    if (newOrders.length > 0) {
-      const ageMin = getOldestAgeMinutes(newOrders, o => o.created_date) || 0;
-      chips.push({ key: 'new', label: '\u041D\u043E\u0432\u044B\u0435', count: newOrders.length, ageMin, isActionable: true, tone: 'blue' });
-    }
-    inProgressSections.forEach(section => {
-      if (section.rowCount > 0) {
-        const label = section.sid === '__null__' ? HALL_UI_TEXT.inProgressShort : section.label;
-        chips.push({ key: section.sid, label, count: section.rowCount, ageMin: 0, isActionable: false, tone: 'gray' });
-      }
-    });
-    return chips;
-  }, [readyOrders, tableRequests, newOrders, inProgressSections, getOldestAgeMinutes]);
-
-  const scsOldestActionable = useMemo(() => {
-    const ages = scsChips.filter(c => c.isActionable && c.ageMin > 0).map(c => c.ageMin);
-    return ages.length > 0 ? Math.max(...ages) : 0;
-  }, [scsChips]);
-
-  const scsUrgency = getUrgencyLevel(scsOldestActionable);
-
-  const scsHighlightKey = useMemo(() => {
-    const actionable = scsChips.filter(c => c.isActionable && c.ageMin > 0);
-    if (actionable.length === 0) return null;
-    const maxAge = Math.max(...actionable.map(c => c.ageMin));
-    for (const key of ['ready', 'requests', 'new']) {
-      const chip = actionable.find(c => c.key === key && c.ageMin === maxAge);
-      if (chip) return chip.key;
-    }
-    return actionable.find(c => c.ageMin === maxAge)?.key || null;
-  }, [scsChips]);
-
-  const legacySummaryLines = useMemo(() => {
-    const lines = [];
-    if (newOrders.length > 0) lines.push({ key: "new", label: '\u041D\u043E\u0432\u044B\u0435', count: newOrders.length, ageMin: getOldestAgeMinutes(newOrders, (order) => order.created_date) || 0 });
-    if (readyOrders.length > 0) lines.push({ key: "ready", label: '\u0413\u043E\u0442\u043E\u0432\u043E', count: readyOrders.length, ageMin: getOldestAgeMinutes(readyOrders, (order) => order.stage_entered_at || order.created_date) || 0 });
-    if (inProgressOrders.length > 0) lines.push({ key: "progress", label: '\u0412 \u0440\u0430\u0431\u043E\u0442\u0435', count: inProgressOrders.length, ageMin: getOldestAgeMinutes(inProgressOrders, (order) => order.stage_entered_at || order.created_date) || 0 });
-    return lines;
-  }, [getOldestAgeMinutes, inProgressOrders, newOrders, readyOrders]);
-
-  const ownershipState = useMemo(() => {
-    if (group.type !== "table") return null;
-    if (group.orders.some((order) => isOrderMine(order, effectiveUserId))) return "mine";
-    if (group.orders.some((order) => !!getAssigneeId(order))) return "other";
-    return "free";
-  }, [effectiveUserId, group.orders, group.type]);
-
-  const closeDisabledReasons = useMemo(() => {
-    if (group.type !== "table") return [];
-    const reasons = [];
-    if (tableRequests.length > 0) reasons.push(HALL_UI_TEXT.requestsBlocker);
-    if (newOrders.length > 0) reasons.push(HALL_UI_TEXT.newBlocker);
-    if (inProgressOrders.length > 0) reasons.push(HALL_UI_TEXT.inProgressBlocker);
-    if (readyOrders.length > 0) reasons.push(HALL_UI_TEXT.readyBlocker);
-    return reasons;
-  }, [group.type, tableRequests.length, newOrders.length, inProgressOrders.length, readyOrders.length]);
-  const closeDisabledReason = closeDisabledReasons[0] || null;
-  const reasonToKind = useMemo(() => ({
-    [HALL_UI_TEXT.requestsBlocker]: "requests",
-    [HALL_UI_TEXT.newBlocker]: "new",
-    [HALL_UI_TEXT.inProgressBlocker]: "inProgress",
-    [HALL_UI_TEXT.readyBlocker]: "ready",
-  }), []);
-  const handleCloseTableClick = useCallback(() => {
-    let sessionId = group.openSessionId || null;
-    if (!sessionId) {
-      const openOrder = group.orders.find(
-        (o) => o.status !== 'closed' && o.status !== 'cancelled' && getLinkId(o.table_session)
-      );
-      sessionId = openOrder ? getLinkId(openOrder.table_session) : null;
-    }
-    if (onCloseTable && sessionId) {
-      onCloseTable(sessionId, identifier, group.id);
-      return;
-    }
-    if (onCloseAllOrders) onCloseAllOrders(group.orders);
-  }, [group.openSessionId, group.orders, identifier, onCloseAllOrders, onCloseTable]);
-  const showOtherTableHint = useCallback((event) => {
-    event?.stopPropagation();
-    if (ownershipState !== "other") return;
-    setOwnerHintVisible(true);
-    if (ownerHintTimerRef.current) clearTimeout(ownerHintTimerRef.current);
-    ownerHintTimerRef.current = setTimeout(() => setOwnerHintVisible(false), 1600);
-  }, [ownershipState]);
-
-  const getSummaryTone = useCallback((kind, ageMin) => {
-    if (kind === "requests") return ageMin >= 3 ? "text-red-600" : "text-violet-600";
-    if (kind === "ready") return ageMin >= 5 ? "text-red-600" : "text-green-600";
-    return ageMin >= (overdueMinutes || 10) ? "text-red-600" : "text-blue-600";
-  }, [overdueMinutes]);
-
-  const renderHallSummaryItem = useCallback((item) => {
-    const Icon = item.icon;
-    return (
-      <button
-        type="button"
-        key={item.key}
-        onClick={(e) => { e.stopPropagation(); scrollToSection(item.kind); }}
-        className={`inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer active:opacity-70 ${getSummaryTone(item.kind, item.ageMin)}`}
-      >
-        {Icon && <Icon className="w-3.5 h-3.5 shrink-0" />}
-        {item.label && <span>{item.label}</span>}
-        <span className="font-semibold text-slate-900">{item.count}</span>
-        <span className="text-slate-300">{'\u00B7'}</span>
-        <span>{formatCompactMinutes(item.ageMin)}</span>
-      </button>
-    );
-  }, [getSummaryTone, scrollToSection]);
-
-  const renderHallRows = useCallback((rows, tone = "slate", readOnly = false) => {
-    const palette = {
-      blue: { bg: "bg-blue-50/80", border: "border-blue-200", button: "border-blue-200 bg-white text-blue-700" },
-      green: { bg: "bg-green-50/80", border: "border-green-200", button: "border-green-200 bg-white text-green-700" },
-      amber: { bg: "bg-amber-50/80", border: "border-amber-200", button: "border-amber-200 bg-white text-amber-700" },
-      slate: { bg: "bg-slate-50", border: "border-slate-200", button: "border-slate-200 bg-white text-slate-700" },
-    }[tone] || { bg: "bg-slate-50", border: "border-slate-200", button: "border-slate-200 bg-white text-slate-700" };
-
-    const toastOrderId = undoToast?.orderId;
-    const renderedToast = new Set();
-
-    return (
-      <div className="space-y-1.5">
-        {rows.map((row, idx) => {
-          const isLastOfOrder = !rows[idx + 1] || rows[idx + 1].order?.id !== row.order?.id;
-          const showToast = toastOrderId && row.order?.id === toastOrderId && (undoToast.rowId ? row.id === undoToast.rowId : isLastOfOrder) && !renderedToast.has(toastOrderId);
-          if (showToast) renderedToast.add(toastOrderId);
-          const ageMin = getAgeMinutes(row.order?.created_date);
-          const overdueThreshold = overdueMinutes || 10;
-          const urgencyClass = ageMin >= overdueThreshold + 5 ? "border-l-4 border-l-red-500" : ageMin >= overdueThreshold ? "border-l-4 border-l-amber-400" : "";
-
-          return (
-            <React.Fragment key={row.id}>
-              <div className={`rounded-lg border ${palette.border} ${palette.bg} px-3 py-2 ${urgencyClass}`}>
-                <div className="flex items-center gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className={`truncate text-sm ${row.loading ? "text-slate-400" : "font-medium text-slate-900"}`}>{row.primary}</span>
-                      {row.secondary && <span className="shrink-0 text-xs text-slate-500">{row.secondary}</span>}
-                    </div>
-                  </div>
-                  {readOnly ? (
-                    <span className="shrink-0 text-xs text-slate-400">{row.timeLabel}</span>
-                  ) : row.actionLabel ? (
-                    <button type="button" onClick={() => handleSingleAction(row.order, row.id)} disabled={advanceMutation.isPending || row.loading} className={`shrink-0 rounded-lg border px-3 py-2 text-xs font-semibold min-h-[36px] active:scale-[0.98] disabled:opacity-60 ${row.willServe ? "border-green-200 bg-white text-green-700" : row.actionLabel === HALL_UI_TEXT.accept ? "border-blue-200 bg-white text-blue-700" : palette.button}`}>
-                      {advanceMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : row.actionLabel}
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-              {showToast && (
-                <div className="flex items-center justify-between bg-slate-800 text-white text-xs rounded-lg px-3 py-2">
-                  <span>{undoToast.label || HALL_UI_TEXT.undoLabel}</span>
-                  <button type="button" onClick={() => { if (undoToast.timerId) clearTimeout(undoToast.timerId); undoToast.onUndo(); setUndoToast(null); }} className="ml-3 font-semibold text-amber-300 underline min-h-[36px] flex items-center">{HALL_UI_TEXT.undo}</button>
-                </div>
-              )}
-            </React.Fragment>
-          );
-        })}
-      </div>
-    );
-  }, [advanceMutation.isPending, handleSingleAction, undoToast, setUndoToast]);
-
-  const renderLegacyOrderCard = useCallback((order) => {
-    const config = getStatusConfig(order);
-    const actionMeta = getOrderActionMeta(order);
-    const orderItems = itemsByOrder[order.id] || [];
-    const badgeStyle = config.color ? { backgroundColor: `${config.color}20`, borderColor: config.color, color: config.color } : undefined;
-    const actionLabel = actionMeta.willServe ? HALL_UI_TEXT.serve : config.isFirstStage ? HALL_UI_TEXT.accept : actionMeta.nextLabel || config.actionLabel || '\u0414\u0430\u043B\u0435\u0435';
-    return (
-      <div key={order.id} className="rounded-lg border border-slate-200 bg-white px-3 py-3 space-y-2">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="truncate text-sm font-medium text-slate-900">{guestName(order)}</div>
-            <div className="text-xs text-slate-400">{formatClockTime(order.created_date)}</div>
-          </div>
-          <Badge variant="outline" className={`text-[10px] ${config.badgeClass || ""}`} style={badgeStyle}>{config.label}</Badge>
-        </div>
-        <div className="space-y-1">
-          {orderItems.length > 0 ? orderItems.map((item, index) => <div key={item.id || index} className="text-xs text-slate-600">{`${item.dish_name} \u00D7${item.quantity || 1}`}</div>) : <div className="text-xs text-slate-400">{HALL_UI_TEXT.loading}</div>}
-        </div>
-        <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100">
-          {order.order_number ? <span className="text-[10px] text-slate-400">{order.order_number}</span> : <span />}
-          {buildAdvancePayload(order) && <button type="button" onClick={() => handleSingleAction(order)} disabled={advanceMutation.isPending || batchInFlight} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{advanceMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : actionLabel}</button>}
-        </div>
-      </div>
-    );
-  }, [advanceMutation.isPending, buildAdvancePayload, getOrderActionMeta, getStatusConfig, guestName, handleSingleAction, itemsByOrder]);
-
-  const highlightRing = isHighlighted ? "ring-2 ring-indigo-400 ring-offset-1" : "";
-
-  return (
-    <div data-group-id={group.compositeKey} className={`mb-3 rounded-lg border border-slate-200 overflow-hidden transition-all duration-300 ${isWaiterOpened ? 'bg-amber-50 border-l-[3px] border-l-amber-300' : `${style.bgClass} ${style.borderClass}`} ${highlightRing}`}>
-      <div className="px-4 pt-3 pb-3 cursor-pointer active:opacity-80" onClick={onToggleExpand} role="button" aria-expanded={isExpanded} aria-label={group.type === "table" ? identifier : `${identifier}: ${statusLabel}`}>
-        {group.type === "table" ? (
-          <div>
-            <div style={{display:'flex', alignItems:'center', gap:'10px', minHeight:'72px'}}>
-              <div style={{position:'relative', flexShrink:0, width:'84px', display:'flex', alignItems:'center', justifyContent:'flex-end'}}>
-                {ownershipState === "mine" && (
-                  <div style={{position:'absolute', top:'-7px', left:'-7px', width:'26px', height:'26px', borderRadius:'50%', background:'#FFF8E7', border:'1.5px solid #FFD60A50', boxShadow:'0 1px 4px rgba(0,0,0,0.13)', display:'flex', alignItems:'center', justifyContent:'center', fontSize:'13px', zIndex:2}} aria-label={"\u041C\u043E\u0439 \u0441\u0442\u043E\u043B"} onClick={(e) => e.stopPropagation()}>
-                    {'\u2605'}
-                  </div>
-                )}
-                {ownershipState === "other" && (
-                  <button type="button" onClick={(e) => { e.stopPropagation(); showOtherTableHint(e); }} aria-label={HALL_UI_TEXT.otherTableTitle} style={{position:'absolute', top:'-7px', left:'-7px', width:'26px', height:'26px', borderRadius:'50%', background:'#f2f2f7', border:'1.5px solid #d1d1d6', boxShadow:'0 1px 4px rgba(0,0,0,0.13)', display:'flex', alignItems:'center', justifyContent:'center', fontSize:'13px', zIndex:2, cursor:'pointer', padding:0}}>
-                    {'\uD83D\uDD12'}
-                  </button>
-                )}
-                {ownershipState === "free" && (
-                  <div style={{position:'absolute', top:'-7px', left:'-7px', width:'26px', height:'26px', borderRadius:'50%', background:'#EAF7EE', border:'1.5px solid #34c75940', boxShadow:'0 1px 4px rgba(0,0,0,0.13)', display:'flex', alignItems:'center', justifyContent:'center', fontSize:'13px', zIndex:2}} aria-label={"\u0421\u0432\u043E\u0431\u043E\u0434\u043D\u044B\u0439 \u0441\u0442\u043E\u043B"} onClick={(e) => e.stopPropagation()}>
-                    {'\u2606'}
-                  </div>
-                )}
-                <div style={{width:'78px', height:'54px', borderRadius:'12px', display:'flex', alignItems:'center', justifyContent:'center', ...URGENCY_IDENTITY_STYLE[scsUrgency], ...(isWaiterOpened ? {background:'#fef3c7', border:'1px solid #fcd34d'} : {}), ...(ownershipState === 'free' ? {outline:'2.5px solid #34c75980', outlineOffset:'3px'} : {})}}>
-                  <span style={{fontSize:'26px', fontWeight:700, color: isWaiterOpened ? '#92400e' : '#1c1c1e', fontVariantNumeric:'tabular-nums'}}>{compactTableLabel}</span>
-                </div>
-              </div>
-              <div style={{flex:1, display:'flex', flexWrap:'wrap', gap:'6px', minWidth:0, alignContent:'center'}}>
-                {isWaiterOpened && (
-                  <span className="inline-block px-1.5 py-0.5 rounded text-[8px] font-semibold bg-amber-100 text-amber-900 self-center" style={{flexBasis:'100%'}}>
-                    офц открыл
-                  </span>
-                )}
-                {scsChips.length > 0 ? scsChips.map(chip => {
-                  const isHighlight = chip.key === scsHighlightKey;
-                  const chipStyle = isHighlight ? SCS_SOLID_CHIP[chip.tone] : SCS_CHIP_STYLES[chip.tone];
-                  const text = chip.isActionable
-                    ? `${chip.label} ${chip.count} \u00B7 ${formatCompactMinutes(chip.ageMin)}`
-                    : `${chip.label} ${chip.count}`;
-                  return (
-                    <span key={chip.key} style={{height:'26px', padding:'0 9px', borderRadius:'13px', fontSize:'13px', fontWeight:600, whiteSpace:'nowrap', display:'inline-flex', alignItems:'center', ...chipStyle}}>{text}</span>
-                  );
-                }) : (
-                  <span className="text-xs text-slate-400">{HALL_UI_TEXT.noActions}</span>
-                )}
-              </div>
-              {isExpanded && <span className="text-xs font-semibold text-slate-500 shrink-0 self-start">{HALL_UI_TEXT.collapse}</span>}
-            </div>
-            {ownerHintVisible && (
-              <div className="rounded-lg bg-slate-900 px-3 py-2 text-white mt-2">
-                <div className="text-xs font-semibold">{HALL_UI_TEXT.otherTableTitle}</div>
-                <div className="text-[11px] text-slate-200">{HALL_UI_TEXT.otherTableHint}</div>
-              </div>
-            )}
-          </div>
-        ) : (
-          <React.Fragment>
-            <div className="flex items-start justify-between gap-2 mb-1">
-              <span className="font-bold text-base leading-tight flex-1 min-w-0 text-slate-900 truncate">{identifier}</span>
-              <span className={`text-xs font-medium shrink-0 flex items-center gap-0.5 ${isOverdue ? "text-red-600" : "text-slate-500"}`}><Clock className={`w-3 h-3 ${isOverdue ? "text-red-500" : ""}`} />{elapsedLabel}</span>
-            </div>
-            <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-              <span className="flex items-center gap-1 text-xs text-slate-500"><ChannelIcon className="w-3.5 h-3.5" />{channelConfig.label}</span>
-              <span className="text-slate-300">{'\u00B7'}</span>
-              <span className={`text-xs font-semibold ${style.textClass || "text-slate-700"}`}>{statusLabel}</span>
-              {(newOrders.length > 0 || readyOrders.length > 0) && <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />}
-              {contactInfo && (contactInfo.name || contactInfo.phone) && (
-                <React.Fragment>
-                  <span className="text-xs text-slate-500 ml-auto truncate max-w-[120px]">{contactInfo.name || ""}</span>
-                  {contactInfo.phone && <a href={`tel:${contactInfo.phone}`} onClick={(event) => event.stopPropagation()} className="text-xs text-blue-600 shrink-0">+7{'\u2026'}{contactInfo.phone.slice(-4)}</a>}
-                </React.Fragment>
-              )}
-            </div>
-            {legacySummaryLines.length > 0 ? <div className="space-y-0.5 mt-0.5">{legacySummaryLines.map((line) => <div key={line.key} className="text-xs text-slate-700 flex items-center gap-1 leading-snug"><span className="font-medium">{`${line.count} ${line.label}`}</span><span className="text-slate-300">{'\u00B7'}</span><span>{`${line.ageMin} \u043C\u0438\u043D`}</span></div>)}</div> : <div className="text-xs text-slate-400">{'\u041D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u044B\u0445 \u0437\u0430\u043A\u0430\u0437\u043E\u0432'}</div>}
-          </React.Fragment>
-        )}
-      </div>
-
-      <div className={`overflow-hidden transition-all duration-200 ease-out ${isExpanded ? "max-h-[3000px] opacity-100" : "max-h-0 opacity-0"}`}>
-        <div className="border-t border-slate-200 px-4 py-3 space-y-4">
-          {group.type === "table" ? (
-            <React.Fragment>
-              {jumpChips.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pb-3">
-                  {jumpChips.map(chip => (
-                    <button key={chip.sid || chip.kind} type="button"
-                      onClick={(e) => { e.stopPropagation(); scrollToSection(chip.kind, chip.sid); }}
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold border min-h-[32px] ${HALL_CHIP_STYLES[chip.tone]}`}>
-                      {`${chip.label} ${chip.count}`}
-                    </button>
-                  ))}
-                </div>
-              )}
-              {tableRequests.length > 0 && <div ref={requestsSectionRef}><div className="mb-2 flex items-center justify-between gap-3"><div className="text-[11px] font-bold uppercase tracking-wider text-violet-600"><span className="bg-violet-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.requests} (${tableRequests.length})`}</span></div><ChevronDown className="w-4 h-4 text-slate-400" /></div><div className="space-y-1.5">{tableRequests.map((request) => { const ageMin = getAgeMinutes(request.created_date); const label = REQUEST_TYPE_LABELS[request.request_type] || request.request_type; const isAccepted = request.status === 'accepted'; const isAssignedToMe = request.assignee === effectiveUserId; return <div key={request.id} className="rounded-lg border border-violet-200 bg-violet-50/80 px-3 py-2"><div className="flex items-center gap-3"><div className="min-w-0 flex-1"><div className="flex items-center gap-2 min-w-0"><span className="truncate text-sm font-medium text-slate-900">{label}</span><span className="text-xs text-violet-500 shrink-0">{formatCompactMinutes(ageMin)}</span>{isAccepted && isAssignedToMe && staffName && <span className="shrink-0 rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-medium text-blue-700">{staffName}</span>}</div>{request.comment && <div className="mt-0.5 text-xs text-slate-500 truncate">{request.comment}</div>}</div>{onCloseRequest && (isAccepted ? <button type="button" onClick={() => onCloseRequest(request.id, "done")} disabled={isRequestPending} className="shrink-0 rounded-lg border border-green-200 bg-white px-3 py-2 text-xs font-semibold text-green-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{HALL_UI_TEXT.serveRequest}</button> : <button type="button" onClick={() => onCloseRequest(request.id, "accepted", { assignee: effectiveUserId, assigned_at: new Date().toISOString() })} disabled={isRequestPending} className="shrink-0 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 min-h-[36px] active:scale-[0.98] disabled:opacity-60">{HALL_UI_TEXT.acceptRequest}</button>)}</div></div>; })}</div>{tableRequests.length > 0 && (() => { const allNew = tableRequests.every(r => !r.status || r.status === 'new' || r.status === 'open'); const allAccepted = tableRequests.every(r => r.status === 'accepted'); if (!allNew && !allAccepted) return null; return <div className="border-t border-red-100 pt-2 mt-2"><button type="button" onClick={async () => { if (allNew) { await runBatchSequential(tableRequests, (r) => onBatchCloseRequestAsync(r.id, 'accepted', { assignee: effectiveUserId, assigned_at: new Date().toISOString() })); } else { await runBatchSequential(tableRequests, (r) => onBatchCloseRequestAsync(r.id, 'done')); } queryClient.invalidateQueries({ queryKey: ["serviceRequests"] }); }} disabled={isRequestPending} className="w-full rounded-lg bg-red-500 text-white px-4 py-2.5 text-sm font-semibold min-h-[44px] active:scale-[0.99] disabled:opacity-60">{allNew ? `${HALL_UI_TEXT.acceptAllRequests} (${tableRequests.length})` : `${HALL_UI_TEXT.serveAllRequests} (${tableRequests.length})`}</button></div>; })()}</div>}
-
-              {newOrders.length > 0 && <div ref={newSectionRef}><div className="flex items-center justify-between gap-3 mb-2"><div className="text-[11px] font-bold uppercase tracking-wider text-blue-600"><span className="bg-blue-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.new} (${uniqueGuests(newOrders)} ${pluralRu(uniqueGuests(newOrders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${countRows(newRows, newOrders.length)} ${pluralRu(countRows(newRows, newOrders.length), "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")})`}</span></div><ChevronDown className="w-4 h-4 text-slate-400" /></div>{renderHallRows(newRows, "blue")}<div className="border-t border-blue-100 pt-2 mt-2"><button type="button" onClick={() => handleOrdersAction(newOrders)} disabled={advanceMutation.isPending || batchInFlight} className="w-full rounded-lg bg-blue-600 text-white px-4 py-2.5 text-sm font-semibold min-h-[44px] active:scale-[0.99] disabled:opacity-60">{getOrderActionMeta(newOrders[0]).willServe ? `${HALL_UI_TEXT.serveAll} (${countRows(newRows, newOrders.length)})` : `${HALL_UI_TEXT.acceptAll} (${countRows(newRows, newOrders.length)})`}</button></div></div>}
-
-              {inProgressSections.map((section, idx) => { const isSubExpanded = !!expandedSubGroups[section.sid]; return <div key={section.sid} ref={(el) => { inProgressSectionRefs.current[section.sid] = el; }}><button type="button" onClick={() => setExpandedSubGroups(prev => ({ ...prev, [section.sid]: !prev[section.sid] }))} className="mb-2 flex w-full items-center justify-between text-left"><div className="flex items-center gap-2 opacity-60"><span className="text-[11px] font-bold uppercase tracking-wider text-amber-600">{section.label}</span><span className="text-[11px] text-slate-400">{`\u00B7 ${uniqueGuests(section.orders)} ${pluralRu(uniqueGuests(section.orders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${section.rowCount} ${pluralRu(section.rowCount, "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")}`}</span></div><ChevronDown className={`w-4 h-4 text-slate-400 opacity-60 transition-transform ${isSubExpanded ? "rotate-180" : ""}`} /></button>{isSubExpanded && <div className="opacity-60">{renderHallRows(section.rows, "amber")}<div className="border-t border-amber-100 pt-2 mt-2"><button type="button" onClick={(e) => { e.stopPropagation(); handleOrdersAction(section.orders); }} disabled={advanceMutation.isPending || batchInFlight} className="w-full rounded-lg bg-amber-500 text-white px-4 py-2.5 text-sm font-semibold min-h-[44px] active:scale-[0.99] disabled:opacity-60">{`${section.bulkLabel} (${section.rowCount})`}</button></div></div>}</div>; })}
-
-              {readyOrders.length > 0 && <div ref={readySectionRef}><div className="flex items-center justify-between gap-3 mb-2"><div className="text-[11px] font-bold uppercase tracking-wider text-green-600"><span className="bg-green-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.ready} (${uniqueGuests(readyOrders)} ${pluralRu(uniqueGuests(readyOrders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${countRows(readyRows, readyOrders.length)} ${pluralRu(countRows(readyRows, readyOrders.length), "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")})`}</span></div><ChevronDown className="w-4 h-4 text-slate-400" /></div>{renderHallRows(readyRows, "green")}<div className="border-t border-green-100 pt-2 mt-2"><button type="button" onClick={() => handleOrdersAction(readyOrders)} disabled={advanceMutation.isPending || batchInFlight} className="w-full rounded-lg bg-green-600 text-white px-4 py-2.5 text-sm font-semibold min-h-[44px] active:scale-[0.99] disabled:opacity-60">{`${HALL_UI_TEXT.serveAll} (${countRows(readyRows, readyOrders.length)})`}</button></div></div>}
-
-              {servedOrders.length > 0 && <div><button type="button" onClick={() => setServedExpanded((prev) => !prev)} className="mb-2 flex w-full items-center justify-between text-left"><span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 opacity-60">{`${HALL_UI_TEXT.served} (${uniqueGuests(servedOrders)} ${pluralRu(uniqueGuests(servedOrders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${countRows(servedRows, servedOrders.length)} ${pluralRu(countRows(servedRows, servedOrders.length), "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")})`}</span><span className="text-xs font-medium text-slate-400">{servedExpanded ? HALL_UI_TEXT.hide : HALL_UI_TEXT.show}</span></button>{servedExpanded && <div className="opacity-60">{renderHallRows(servedRows, "slate", true)}</div>}</div>}
-
-              {billData && billData.total > 0 && <div className={`rounded-xl border p-3 ${hasBillRequest ? "border-violet-300 bg-violet-50/80" : "border-slate-200 bg-slate-50"}`}><button type="button" onClick={() => setBillExpanded((prev) => !prev)} className="flex w-full items-start justify-between gap-3 text-left"><div className="min-w-0 flex-1"><div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">{HALL_UI_TEXT.bill}</div><div className="mt-1 text-sm font-semibold text-slate-900">{`${HALL_UI_TEXT.total} ${formatHallMoney(billData.total)}`}</div>{!billExpanded && billData.remaining < billData.total && <div className="mt-1 text-xs text-slate-500">{`${HALL_UI_TEXT.remaining} ${formatHallMoney(billData.remaining)}`}</div>}</div>{billExpanded ? <ChevronUp className="w-4 h-4 text-slate-400 mt-1" /> : <ChevronDown className="w-4 h-4 text-slate-400 mt-1" />}</button>{billExpanded && <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">{billData.guests.map((guest, index) => <div key={`${guest.id}:${index}`} className="flex items-center justify-between gap-3 text-sm"><span className="text-slate-600">{guest.name}</span><span className="font-medium text-slate-900">{formatHallMoney(guest.total)}</span></div>)}<div className="border-t border-slate-200 pt-2 space-y-1 text-sm"><div className="flex items-center justify-between gap-3"><span className="text-slate-500">{HALL_UI_TEXT.paid}</span><span className="font-medium text-slate-700">{formatHallMoney(billData.paid)}</span></div><div className="flex items-center justify-between gap-3 font-semibold text-slate-900"><span>{HALL_UI_TEXT.remaining}</span><span>{formatHallMoney(billData.remaining)}</span></div></div></div>}</div>}
-
-              {onCloseTable && group.orders.length > 0 && <div className="pt-2 border-t border-slate-200"><button type="button" onClick={handleCloseTableClick} disabled={!!closeDisabledReason} className={`w-full min-h-[44px] flex items-center justify-center gap-2 font-medium text-sm rounded-lg border transition-all active:scale-[0.99] ${closeDisabledReason ? "bg-slate-50 text-slate-400 border-slate-200 cursor-not-allowed" : "bg-red-50 text-red-600 border-red-200 hover:bg-red-100"}`}><X className="w-4 h-4" />{HALL_UI_TEXT.closeTable}</button>{closeDisabledReasons.length > 0 && <p className="mt-1.5 text-[11px] text-slate-400 text-center leading-relaxed">{`${HALL_UI_TEXT.closeHint} `}{closeDisabledReasons.map((reason, i) => { const kind = reasonToKind[reason]; const countMap = { requests: `${tableRequests.length} \u0437\u0430\u043F\u0440.`, new: `${newOrders.length} \u043D\u043E\u0432.`, inProgress: `${inProgressOrders.length} \u0432 \u0440\u0430\u0431\u043E\u0442\u0435`, ready: `${readyOrders.length} \u0433\u043E\u0442.` }; const actionMap = { requests: HALL_UI_TEXT.closeActionRequests, new: HALL_UI_TEXT.closeActionNew, inProgress: HALL_UI_TEXT.closeActionInProgress, ready: HALL_UI_TEXT.closeActionReady }; const actionText = actionMap[kind] ? `${actionMap[kind]} ${countMap[kind] || ""}` : reason; return <React.Fragment key={kind || i}>{i > 0 && <span> · </span>}<button type="button" onClick={() => scrollToSection(kind)} className="text-red-500 font-medium active:text-red-700">{`\u2192 ${actionText}`}</button></React.Fragment>; })}</p>}</div>}
-            </React.Fragment>
-          ) : (
-            <React.Fragment>
-              {newOrders.length > 0 && <div><div className="flex items-center justify-between mb-2"><p className="text-[11px] font-bold text-blue-600 uppercase tracking-wider"><span className="bg-blue-50 rounded-md px-2 py-0.5">{`\u041D\u043E\u0432\u044B\u0435 (${newOrders.length})`}</span></p><button type="button" onClick={() => handleOrdersAction(newOrders)} disabled={advanceMutation.isPending || batchInFlight} className="text-xs font-semibold text-blue-600 bg-blue-50 border border-blue-200 px-3 py-1 rounded min-h-[44px] active:scale-95 disabled:opacity-60">{'\u041F\u0440\u0438\u043D\u044F\u0442\u044C \u0432\u0441\u0435'}</button></div><div className="space-y-2">{newOrders.map(renderLegacyOrderCard)}</div></div>}
-              {inProgressOrders.length > 0 && <div><div className="flex items-center justify-between mb-2 cursor-pointer min-h-[44px]" onClick={() => setInProgressExpanded((prev) => !prev)}><p className="text-[11px] font-bold text-amber-400 uppercase tracking-wider opacity-60">{`\u0412 \u0440\u0430\u0431\u043E\u0442\u0435 (${inProgressOrders.length})`}</p><ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${inProgressExpanded ? "rotate-180" : ""}`} /></div>{inProgressExpanded && <div className="space-y-3">{subGroups.map(({ sid, orders, cfg }) => { const isSubExpanded = !!expandedSubGroups[sid]; const actionMeta = getOrderActionMeta(orders[0]); const subGroupLabel = sid === "__null__" ? '\u0412 \u0420\u0410\u0411\u041E\u0422\u0415' : cfg.label; if (subGroups.length === 1) return <div key={sid} className="space-y-2">{orders.map(renderLegacyOrderCard)}</div>; return <div key={sid}><div className="flex items-center justify-between mb-1.5 cursor-pointer min-h-[44px]" onClick={() => setExpandedSubGroups((prev) => ({ ...prev, [sid]: !prev[sid] }))}><div className="flex items-center gap-2"><ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isSubExpanded ? "rotate-180" : ""}`} /><span className="text-[11px] font-bold text-amber-600 uppercase tracking-wider">{`${subGroupLabel} (${orders.length})`}</span></div><button type="button" onClick={(event) => { event.stopPropagation(); handleOrdersAction(orders); }} disabled={advanceMutation.isPending || batchInFlight} className="text-xs font-semibold text-amber-600 bg-amber-50 border border-amber-200 px-3 py-1 rounded min-h-[36px] active:scale-95 disabled:opacity-60">{actionMeta.bulkLabel}</button></div>{isSubExpanded && <div className="space-y-2">{orders.map(renderLegacyOrderCard)}</div>}</div>; })}</div>}</div>}
-              {readyOrders.length > 0 && <div><div className="flex items-center justify-between mb-2"><p className="text-[11px] font-bold text-green-600 uppercase tracking-wider"><span className="bg-green-50 rounded-md px-2 py-0.5">{`\u0413\u043E\u0442\u043E\u0432\u043E \u043A \u0432\u044B\u0434\u0430\u0447\u0435 (${readyOrders.length})`}</span></p><button type="button" onClick={() => handleOrdersAction(readyOrders)} disabled={advanceMutation.isPending || batchInFlight} className="text-xs font-semibold text-green-600 bg-green-50 border border-green-200 px-3 py-1 rounded min-h-[44px] active:scale-95 disabled:opacity-60">{'\u0412\u044B\u0434\u0430\u0442\u044C \u0432\u0441\u0435'}</button></div><div className="space-y-2">{readyOrders.map(renderLegacyOrderCard)}</div></div>}
-              {contactInfo && <div className="space-y-2 pt-2 border-t border-slate-200">{contactInfo.name && <div className="flex items-center gap-2 text-sm"><User className="w-4 h-4 text-slate-400" /><span className="text-slate-700">{contactInfo.name}</span></div>}{contactInfo.phone && <div className="flex items-center gap-2 text-sm"><Phone className="w-4 h-4 text-slate-400" /><a href={`tel:${contactInfo.phone}`} className="text-blue-600 underline">{contactInfo.phone}</a></div>}{contactInfo.address && <div className="flex items-center gap-2 text-sm"><MapPin className="w-4 h-4 text-slate-400" /><span className="text-slate-600">{contactInfo.address}</span></div>}</div>}
-            </React.Fragment>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function MyTablesModal({ open, onClose, tables, favorites, onToggleFavorite, onClearAll }) {
-  const [search, setSearch] = useState("");
-
-  if (!open) return null;
-
-  const filteredTables = tables.filter((t) => {
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (t.name && t.name.toLowerCase().includes(q)) || (t.zone_name && t.zone_name.toLowerCase().includes(q));
-  });
-
-  const sortedTables = [...filteredTables].sort((a, b) => {
-    const aId = getLinkId(a.id);
-    const bId = getLinkId(b.id);
-    const aFav = aId && favorites.includes(`table:${aId}`);
-    const bFav = bId && favorites.includes(`table:${bId}`);
-    if (aFav && !bFav) return -1;
-    if (!aFav && bFav) return 1;
-    return (a.name || "").localeCompare(b.name || "");
-  });
-
-  return (
-    <div className="fixed inset-0 z-50">
-      <button type="button" className="absolute inset-0 bg-black/40" onClick={onClose} aria-label="Закрыть" />
-      <div className="absolute inset-x-0 bottom-0 max-h-[80vh] bg-white rounded-t-2xl shadow-xl flex flex-col">
-        <div className="flex items-center justify-between p-4 border-b border-slate-200">
-          <div className="flex items-center gap-2">
-            <Star className="w-5 h-5 text-yellow-500 fill-yellow-400" />
-            <span className="font-bold text-slate-900">Мои столы</span>
-            <span className="text-sm text-slate-500">({favorites.length})</span>
-          </div>
-          <button type="button" onClick={onClose} className="p-2 -m-2 text-slate-400 hover:text-slate-600">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="p-3 border-b border-slate-100">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Поиск по номеру или зоне…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-200"
-            />
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-3 space-y-1">
-          {sortedTables.length === 0 ? (
-            <div className="text-center py-8 text-slate-400 text-sm">
-              {search ? "Ничего не найдено" : "Нет столов"}
-            </div>
-          ) : (
-            sortedTables.map((table) => {
-              const tId = getLinkId(table.id);
-              const isFav = tId && favorites.includes(`table:${tId}`);
-              return (
-                <button
-                  key={table.id}
-                  type="button"
-                  onClick={() => tId && onToggleFavorite('table', tId)}
-                  className={`w-full flex items-center justify-between p-3 rounded-lg border transition-all ${
-                    isFav ? "bg-yellow-50 border-yellow-200" : "bg-white border-slate-200 hover:border-slate-300"
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <Star className={`w-5 h-5 ${isFav ? "fill-yellow-400 text-yellow-400" : "text-slate-300"}`} />
-                    <div className="text-left">
-                      <div className="font-medium text-slate-900">Стол {table.name}</div>
-                      {table.zone_name && <div className="text-xs text-slate-500">{table.zone_name}</div>}
-                    </div>
-                  </div>
-                  {isFav && <span className="text-xs text-yellow-600 bg-yellow-100 px-2 py-0.5 rounded">Мой</span>}
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        {favorites.length > 0 && (
-          <div className="p-3 border-t border-slate-200">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={onClearAll}
-              className="w-full text-red-600 border-red-200 hover:bg-red-50"
-            >
-              <Trash2 className="w-4 h-4 mr-2" />
-              Очистить мои столы ({favorites.length})
-            </Button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function ProfileSheet({ 
-  open, 
-  onClose, 
-  staffName, 
-  staffRole, 
-  partnerName, 
-  isKitchen,
-  favoritesCount,
-  onOpenMyTables,
-  onLogout,
-}) {
-  const [helpExpanded, setHelpExpanded] = useState(false);
-
-  if (!open) return null;
-
-  const roleLabel = ROLE_LABELS[staffRole] || staffRole || "Сотрудник";
-
-  const waiterHelpItems = [
-    "«Мои» — заказы, которые вы взяли в работу",
-    "«Свободные» — новые заказы, возьмите любой",
-    "«Принять» — взять заказ себе",
-    "«Выдать» — когда отдали заказ гостю",
-    "⭐ — отметьте свои столы для быстрого доступа",
-  ];
-
-  const kitchenHelpItems = [
-    "Здесь только заказы, переданные на кухню",
-    "«Готово» — блюдо готово, официант заберёт",
-    "Запросы гостей (счёт, салфетки) вам не показываются",
-    "Заказы со статусом «Новый» вам не видны",
-  ];
-
-  const helpItems = isKitchen ? kitchenHelpItems : waiterHelpItems;
-
-  return (
-    <div className="fixed inset-0 z-50">
-      <button type="button" className="absolute inset-0 bg-black/40" onClick={onClose} aria-label="Закрыть" />
-      <div className="absolute inset-x-0 bottom-0 max-h-[85vh] bg-white rounded-t-2xl shadow-xl flex flex-col">
-        {/* Header */}
-        <div className="p-4 border-b border-slate-200">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-full bg-indigo-100 flex items-center justify-center">
-                <User className="w-6 h-6 text-indigo-600" />
-              </div>
-              <div>
-                <div className="font-bold text-lg text-slate-900">{staffName || "Сотрудник"}</div>
-                <div className="text-sm text-slate-500">
-                  {roleLabel} · {partnerName || "Ресторан"}
-                </div>
-              </div>
-            </div>
-            <button type="button" onClick={onClose} className="p-2 -m-2 text-slate-400 hover:text-slate-600">
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto">
-          {/* My Tables (only for non-kitchen) */}
-          {!isKitchen && (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenMyTables();
-              }}
-              className="w-full flex items-center justify-between p-4 border-b border-slate-100 hover:bg-slate-50 transition-colors"
-            >
-              <div className="flex items-center gap-3">
-                <Star className={`w-5 h-5 ${favoritesCount > 0 ? "fill-yellow-400 text-yellow-400" : "text-slate-400"}`} />
-                <span className="font-medium text-slate-900">Мои столы</span>
-                {favoritesCount > 0 && (
-                  <span className="text-xs bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-full">
-                    {favoritesCount}
-                  </span>
-                )}
-              </div>
-              <ChevronRight className="w-5 h-5 text-slate-400" />
-            </button>
-          )}
-
-          {/* Help Section */}
-          <div className="border-b border-slate-100">
-            <button
-              type="button"
-              onClick={() => setHelpExpanded(!helpExpanded)}
-              className="w-full flex items-center justify-between p-4 hover:bg-slate-50 transition-colors"
-            >
-              <div className="flex items-center gap-3">
-                <HelpCircle className="w-5 h-5 text-slate-400" />
-                <span className="font-medium text-slate-900">Как работать</span>
-              </div>
-              <ChevronDown className={`w-5 h-5 text-slate-400 transition-transform ${helpExpanded ? "rotate-180" : ""}`} />
-            </button>
-            
-            {helpExpanded && (
-              <div className="px-4 pb-4">
-                <div className="bg-slate-50 rounded-lg p-3 space-y-2">
-                  {helpItems.map((item, idx) => (
-                    <div key={idx} className="flex items-start gap-2 text-sm text-slate-600">
-                      <span className="text-slate-400 mt-0.5">•</span>
-                      <span>{item}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Footer - Logout */}
-        <div className="p-4 border-t border-slate-200">
-          <Button
-            variant="outline"
-            onClick={onLogout}
-            className="w-full text-red-600 border-red-200 hover:bg-red-50"
-          >
-            <LogOut className="w-4 h-4 mr-2" />
-            Выйти
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function SettingsPanel({ 
-  open, 
-  onClose, 
-  pollingInterval, 
-  onChangePollingInterval, 
-  sortMode, 
-  onChangeSortMode,
-  selectedTypes,
-  onToggleChannel,
-  channelCounts,
-}) {
-  if (!open) return null;
-
-  return (
-    <div className="fixed inset-0 z-40">
-      <button type="button" className="absolute inset-0 bg-black/30" onClick={onClose} aria-label="Закрыть" />
-      <div className="absolute inset-x-0 bottom-0 max-h-[80vh] bg-white rounded-t-2xl shadow-xl flex flex-col">
-        <div className="flex items-center justify-between p-4 border-b border-slate-200">
-          <span className="font-bold text-slate-900">Настройки</span>
-          <button type="button" onClick={onClose} className="p-2 -m-2 text-slate-400 hover:text-slate-600">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-        
-        <div className="flex-1 overflow-y-auto p-4 space-y-5">
-          {/* Channels */}
-          <div className="space-y-2">
-            <div className="text-sm font-medium text-slate-700">Каналы заказов</div>
-            <div className="flex gap-2">
-              <IconToggle 
-                icon={Utensils} 
-                label="Зал" 
-                count={channelCounts.hall} 
-                selected={selectedTypes.includes("hall")} 
-                onClick={() => onToggleChannel("hall")} 
-                tone="indigo" 
-              />
-              <IconToggle 
-                icon={ShoppingBag} 
-                label="Самовыв" 
-                count={channelCounts.pickup} 
-                selected={selectedTypes.includes("pickup")} 
-                onClick={() => onToggleChannel("pickup")} 
-                tone="fuchsia" 
-              />
-              <IconToggle 
-                icon={Truck} 
-                label="Доставка" 
-                count={channelCounts.delivery} 
-                selected={selectedTypes.includes("delivery")} 
-                onClick={() => onToggleChannel("delivery")} 
-                tone="teal" 
-              />
-            </div>
-          </div>
-
-          {/* Polling */}
-          <div className="space-y-2">
-            <div className="text-sm font-medium text-slate-700">Автообновление</div>
-            <div className="grid grid-cols-5 gap-2">
-              {POLLING_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => onChangePollingInterval(opt.value)}
-                  className={`py-2 px-1 text-sm rounded-lg border transition-all ${
-                    pollingInterval === opt.value
-                      ? "bg-indigo-600 text-white border-indigo-600"
-                      : "bg-white text-slate-600 border-slate-200 hover:border-indigo-300"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Sort Mode */}
-          <div className="space-y-2">
-            <div className="text-sm font-medium text-slate-700">Сортировка</div>
-            <div className="space-y-2">
-              <label 
-                className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-all ${
-                  sortMode === "priority" 
-                    ? "bg-indigo-50 border-indigo-300 ring-1 ring-indigo-200" 
-                    : "bg-white border-slate-200 hover:border-slate-300"
-                }`}
-                onClick={() => onChangeSortMode("priority")}
-              >
-                <input 
-                  type="radio" 
-                  name="sortMode" 
-                  checked={sortMode === "priority"} 
-                  onChange={() => onChangeSortMode("priority")}
-                  className="mt-0.5"
-                />
-                <div>
-                  <div className="text-sm font-medium text-slate-900">По приоритету</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Готов → Новый → Готовится → Принят
-                  </div>
-                </div>
-              </label>
-              
-              <label 
-                className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-all ${
-                  sortMode === "time" 
-                    ? "bg-indigo-50 border-indigo-300 ring-1 ring-indigo-200" 
-                    : "bg-white border-slate-200 hover:border-slate-300"
-                }`}
-                onClick={() => onChangeSortMode("time")}
-              >
-                <input 
-                  type="radio" 
-                  name="sortMode" 
-                  checked={sortMode === "time"} 
-                  onChange={() => onChangeSortMode("time")}
-                  className="mt-0.5"
-                />
-                <div>
-                  <div className="text-sm font-medium text-slate-900">По времени</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Используйте ↑↓ для переключения направления
-                  </div>
-                </div>
-              </label>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/* ═══════════════════════════════════════════════════════════════════════════
-   SPRINT D: V2-09 Banner Notification Component
-═══════════════════════════════════════════════════════════════════════════ */
-
-/**
- * BannerNotification — in-app overlay banner for new order events.
- * Fixed at top of viewport, z-60 (above sticky header z-20, detail view z-30, modals z-40).
- * Auto-hides after 5s. Swipe-up or tap X to dismiss. Tap body → navigate to relevant group.
- * Non-blocking: pointer-events only on the banner itself, not full-screen overlay.
- *
- * Props:
- *   banner: { id, text, groupId, count } | null
- *   onDismiss: () => void
- *   onNavigate: (groupId) => void
- */
-function BannerNotification({ banner, onDismiss, onNavigate }) {
-  const [visible, setVisible] = useState(false);
-  const [dismissing, setDismissing] = useState(false);
-  const touchStartY = useRef(null);
-  const autoHideTimer = useRef(null);
-  const dismissAnimTimer = useRef(null);
-
-  // Clear all pending timers
-  const clearTimers = useCallback(() => {
-    if (autoHideTimer.current) { clearTimeout(autoHideTimer.current); autoHideTimer.current = null; }
-    if (dismissAnimTimer.current) { clearTimeout(dismissAnimTimer.current); dismissAnimTimer.current = null; }
-  }, []);
-
-  // Animate in on mount / new banner
-  useEffect(() => {
-    if (!banner) {
-      setVisible(false);
-      setDismissing(false);
-      return;
-    }
-    setDismissing(false);
-    // Small delay to trigger CSS transition
-    const raf = requestAnimationFrame(() => setVisible(true));
-    // Auto-hide after 5s
-    autoHideTimer.current = setTimeout(() => {
-      setDismissing(true);
-      dismissAnimTimer.current = setTimeout(() => onDismiss(), 300);
-    }, 5000);
-    return () => {
-      cancelAnimationFrame(raf);
-      clearTimers();
-    };
-  }, [banner?.id]);
-
-  const handleDismiss = useCallback(() => {
-    clearTimers();
-    setDismissing(true);
-    dismissAnimTimer.current = setTimeout(() => onDismiss(), 300);
-  }, [onDismiss, clearTimers]);
-
-  const handleTap = useCallback(() => {
-    clearTimers();
-    if (banner?.groupId) {
-      onNavigate(banner.groupId);
-    }
-    setDismissing(true);
-    dismissAnimTimer.current = setTimeout(() => onDismiss(), 200);
-  }, [banner, onNavigate, onDismiss, clearTimers]);
-
-  const handleTouchStart = useCallback((e) => {
-    touchStartY.current = e.touches[0].clientY;
-  }, []);
-
-  const handleTouchEnd = useCallback((e) => {
-    if (touchStartY.current === null) return;
-    const deltaY = e.changedTouches[0].clientY - touchStartY.current;
-    touchStartY.current = null;
-    // Swipe up to dismiss (threshold: 30px)
-    if (deltaY < -30) handleDismiss();
-  }, [handleDismiss]);
-
-  if (!banner) return null;
-
-  const translateClass = visible && !dismissing
-    ? 'translate-y-0 opacity-100'
-    : '-translate-y-full opacity-0';
-
-  return (
-    <div
-      className={`fixed top-0 left-0 right-0 z-[60] flex justify-center px-3 pt-2 transition-all duration-300 ease-out ${translateClass}`}
-      style={{ pointerEvents: 'none' }}
-    >
-      <div
-        className="w-full max-w-md bg-indigo-600 text-white rounded-xl shadow-lg px-4 py-3 flex items-center gap-3"
-        style={{ pointerEvents: 'auto' }}
-        onClick={handleTap}
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
-        role="alert"
-        aria-live="assertive"
-      >
-        <Bell className="w-5 h-5 shrink-0" />
-        <span className="flex-1 text-sm font-medium leading-tight">{banner.text}</span>
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); handleDismiss(); }}
-          className="shrink-0 w-7 h-7 flex items-center justify-center rounded-full bg-white/20 active:bg-white/30"
-          aria-label="Закрыть"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-    </div>
-  );
-}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    MAIN COMPONENT
@@ -2899,6 +1068,9 @@ export default function StaffOrdersMobile() {
   // P0-4: Ref to track loaded guest IDs (prevents re-fetching on each poll)
   const loadedGuestIdsRef = useRef(new Set());
 
+  // S658 C9-ref: 30s cooldown gate for RateLimitScreen onRetry.
+  const rateLimitRetryCooldownRef = useRef(0);
+
   const [rateLimitHit, setRateLimitHit] = useState(false);
 
   const [toastMsg, setToastMsg] = useState(null);
@@ -2909,6 +1081,7 @@ export default function StaffOrdersMobile() {
     toastTimerRef.current = setTimeout(() => setToastMsg(null), 1400);
   };
   useEffect(() => () => toastTimerRef.current && clearTimeout(toastTimerRef.current), []);
+  const [markingPaidGroupId, setMarkingPaidGroupId] = useState(null);
 
   const [selectedTypes, setSelectedTypes] = useState(() => [...ALL_CHANNELS]);
   const [assignFilters, setAssignFilters] = useState(() => [...ALL_ASSIGN_FILTERS]);
@@ -2917,7 +1090,14 @@ export default function StaffOrdersMobile() {
   const [sortOrder, setSortOrder] = useState(() => loadSortOrder());
   
   const [manualRefreshTs, setManualRefreshTs] = useState(null);
+  useEffect(() => {
+    if (!manualRefreshTs) return undefined;
+    const timer = setTimeout(() => setManualRefreshTs(null), 2100);
+    return () => clearTimeout(timer);
+  }, [manualRefreshTs]);
+
   const [pollingInterval, setPollingInterval] = useState(() => loadPollingInterval());
+  const [liveSubscriptionsReady, setLiveSubscriptionsReady] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
@@ -2967,18 +1147,49 @@ export default function StaffOrdersMobile() {
   const [waiterTableId, setWaiterTableId] = useState(null);
   const [waiterCart, setWaiterCart] = useState([]); // [{dishId, name, price, quantity}]
   const [waiterComment, setWaiterComment] = useState('');
+  const [waiterDishSearch, setWaiterDishSearch] = useState('');
+  const [waiterDiscardConfirmOpen, setWaiterDiscardConfirmOpen] = useState(false);
   const [waiterSubmitting, setWaiterSubmitting] = useState(false);
   const waiterInFlightRef = useRef(false); // S594 v2 КП P1 — atomic double-submit guard
   const waiterIdempotencyKeyRef = useRef(null); // S594 v2 КП P1 — reuse key per in-flight attempt
+  const waiterDishSearchInputRef = useRef(null);
 
-  const resetWaiterDrawer = useCallback(() => {
+  const waiterCartDishCount = useMemo(
+    () => waiterCart.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0),
+    [waiterCart]
+  );
+
+  const discardWaiterDrawer = useCallback(() => {
+    setWaiterDiscardConfirmOpen(false);
     setWaiterDrawerOpen(false);
     setWaiterStep(1);
     setWaiterTableId(null);
     setWaiterCart([]);
     setWaiterComment('');
+    setWaiterDishSearch('');
     waiterIdempotencyKeyRef.current = null;
   }, []);
+
+  const requestWaiterDrawerDismiss = useCallback(() => {
+    if (waiterSubmitting) return;
+    if (waiterCart.length > 0) {
+      setWaiterDiscardConfirmOpen(true);
+      return;
+    }
+    discardWaiterDrawer();
+  }, [discardWaiterDrawer, waiterCart.length, waiterSubmitting]);
+
+  const openWaiterDishDrawerForTable = useCallback((tableId) => {
+    if (!tableId || waiterSubmitting) return;
+    setWaiterDiscardConfirmOpen(false);
+    setWaiterTableId(tableId);
+    setWaiterStep(2);
+    setWaiterCart([]);
+    setWaiterComment('');
+    setWaiterDishSearch('');
+    waiterIdempotencyKeyRef.current = null;
+    setWaiterDrawerOpen(true);
+  }, [waiterSubmitting]);
 
   const updateNotifPrefs = (patch) => {
     setNotifPrefs((prev) => {
@@ -3089,6 +1300,7 @@ export default function StaffOrdersMobile() {
 
   // v4.0.0: Expand/collapse — max 1 expanded card at a time
   const [expandedGroupId, setExpandedGroupId] = useState(null);
+  const autoExpandedInitialRef = useRef(false);
 
   useEffect(() => {
     if (favoritesInitializedRef.current) return;
@@ -3308,15 +1520,23 @@ export default function StaffOrdersMobile() {
   const gateView = useMemo(() => {
     if (rateLimitHit) {
       return (
-        <RateLimitScreen 
+        <RateLimitScreen
           onRetry={() => {
+            const now = Date.now();
+            if (rateLimitRetryCooldownRef.current && now - rateLimitRetryCooldownRef.current < 30_000) {
+              showToast("Повторите через 30с");
+              return;
+            }
+            rateLimitRetryCooldownRef.current = now;
             setRateLimitHit(false);
             didBindRef.current = false;
             didUpdateLastActiveRef.current = false;
             didAutoBindRef.current = false;
             loadedGuestIdsRef.current = new Set(); // P0-4: reset loaded guests on retry
-            queryClient.invalidateQueries();
-          }} 
+            queryClient.invalidateQueries({ queryKey: ["orders"] });
+            queryClient.invalidateQueries({ queryKey: ["serviceRequests"] });
+            queryClient.invalidateQueries({ queryKey: ["openSessions"] });
+          }}
         />
       );
     }
@@ -3514,7 +1734,13 @@ export default function StaffOrdersMobile() {
     };
   }, [stagesMap, sortedStages, t]);
 
-  const effectivePollingInterval = rateLimitHit ? false : (pollingInterval === 0 ? false : pollingInterval);
+  // S658 C2: polling runs only as fallback; healthy subscriptions disable it.
+  const effectivePollingInterval = (() => {
+    if (rateLimitHit) return false;
+    if (liveSubscriptionsReady) return false;
+    if (pollingInterval === 0) return false;
+    return pollingInterval;
+  })();
 
   const {
     data: orders,
@@ -3561,7 +1787,7 @@ export default function StaffOrdersMobile() {
     }
   }, [requestsErrorObj]);
 
-  const { data: openSessions = [] } = useQuery({
+  const { data: openSessions = [], refetch: refetchOpenSessions } = useQuery({
     queryKey: ["openSessions", partnerId],
     queryFn: () =>
       partnerId
@@ -3574,6 +1800,121 @@ export default function StaffOrdersMobile() {
     retry: shouldRetry,
   });
 
+  // S658 C6: realtime-primary subscriptions; polling remains fallback only.
+  useEffect(() => {
+    if (!canFetch || !partnerId || rateLimitHit) {
+      setLiveSubscriptionsReady(false);
+      return undefined;
+    }
+
+    const specs = [
+      {
+        name: "Order",
+        entity: base44.entities.Order,
+        queryKey: ["orders", partnerId],
+        refetch: refetchOrders,
+        shouldKeepRecord: (record) => isRecordForPartner(record, partnerId),
+      },
+      {
+        name: "TableSession",
+        entity: base44.entities.TableSession,
+        queryKey: ["openSessions", partnerId],
+        refetch: refetchOpenSessions,
+        shouldKeepRecord: (record) =>
+          isRecordForPartner(record, partnerId) && record?.status === "open",
+      },
+    ];
+
+    if (!isKitchen) {
+      specs.push({
+        name: "ServiceRequest",
+        entity: base44.entities.ServiceRequest,
+        queryKey: ["serviceRequests", partnerId],
+        refetch: refetchRequests,
+        shouldKeepRecord: (record) => isRecordForPartner(record, partnerId),
+      });
+    }
+
+    const cleanups = [];
+    const lastSeenMap = new Map();
+    let active = true;
+
+    const handleEvent = (spec, rawEvent) => {
+      if (!active) return;
+      const event = normalizeBase44Event(rawEvent);
+      if (!shouldProcessSubscriptionEvent(lastSeenMap, spec.name, event)) return;
+      queryClient.setQueryData(spec.queryKey, (records) =>
+        applySubscribedRecord(records, rawEvent, spec.shouldKeepRecord)
+      );
+    };
+
+    try {
+      for (const spec of specs) {
+        if (typeof spec.entity?.subscribe !== "function") {
+          throw new Error(`${spec.name}.subscribe unavailable`);
+        }
+
+        const subscription = spec.entity.subscribe((event) => handleEvent(spec, event));
+        const cleanup = getSubscriptionCleanup(subscription);
+        if (!cleanup) {
+          throw new Error(`${spec.name}.subscribe did not return unsubscribe`);
+        }
+        cleanups.push(cleanup);
+      }
+
+      setLiveSubscriptionsReady(true);
+
+      specs.forEach((spec) => {
+        try { spec.refetch?.(); } catch { /* fallback polling still alive */ }
+      });
+    } catch (err) {
+      active = false;
+      cleanups.forEach((cleanup) => {
+        try { cleanup(); } catch { /* ignore */ }
+      });
+      setLiveSubscriptionsReady(false);
+      if (isRateLimitError(err)) {
+        queryClient.cancelQueries();
+        setRateLimitHit(true);
+      } else {
+        console.warn("[SOM] live subscriptions unavailable; using polling fallback", err);
+      }
+      return undefined;
+    }
+
+    const catchUpRefetch = () => {
+      if (!active) return;
+      specs.forEach((spec) => {
+        try { spec.refetch?.(); } catch { /* ignore */ }
+      });
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") catchUpRefetch();
+    };
+    const handleOnline = () => catchUpRefetch();
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("online", handleOnline);
+
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("online", handleOnline);
+      cleanups.forEach((cleanup) => {
+        try { cleanup(); } catch { /* already closed */ }
+      });
+      setLiveSubscriptionsReady(false);
+    };
+  }, [
+    canFetch,
+    partnerId,
+    isKitchen,
+    rateLimitHit,
+    queryClient,
+    refetchOrders,
+    refetchRequests,
+    refetchOpenSessions,
+  ]);
+
   // NS-675 Б6.2 — Б6.0 hooks for waiter menu picker (S594 v2; only fetched when drawer opens)
   const { data: waiterDishes = [], isLoading: waiterDishesLoading } = useMenuData(partnerId, {
     enabled: !!partnerId && waiterDrawerOpen,
@@ -3583,10 +1924,42 @@ export default function StaffOrdersMobile() {
     enabled: !!partnerId && waiterDrawerOpen,
     retry: shouldRetry,
   });
+  const waiterMenuProjection = useMemo(
+    () => buildHallMenuProjection(waiterDishes, waiterCategories),
+    [waiterDishes, waiterCategories]
+  );
+  const filteredWaiterMenuProjection = useMemo(() => {
+    const query = String(waiterDishSearch || '').trim().toLocaleLowerCase('ru-RU');
+    if (!query) return waiterMenuProjection;
 
-  // NS-675 Б6.2 — staff roles allowed to use waiter ordering FAB (S594 v2 KП P1 — currentUserId guard added)
+    const matchesDish = (dish) => String(dish?.name || '').toLocaleLowerCase('ru-RU').includes(query);
+    const dishesByCategory = new Map();
+    const categories = [];
+
+    (waiterMenuProjection.categories || []).forEach((cat) => {
+      const catId = getLinkId(cat.id ?? cat._id ?? cat);
+      const matchingDishes = (waiterMenuProjection.dishesByCategory.get(catId) || []).filter(matchesDish);
+      if (matchingDishes.length > 0) {
+        categories.push(cat);
+        dishesByCategory.set(catId, matchingDishes);
+      }
+    });
+
+    const uncategorizedDishes = (waiterMenuProjection.uncategorizedDishes || []).filter(matchesDish);
+
+    return {
+      ...waiterMenuProjection,
+      dishes: (waiterMenuProjection.dishes || []).filter(matchesDish),
+      categories,
+      dishesByCategory,
+      uncategorizedDishes,
+    };
+  }, [waiterDishSearch, waiterMenuProjection]);
+
+  // NS-675 Б6.2 — staff roles allowed to use waiter ordering FAB (S688 #807 — token links use link id)
   const STAFF_WAITER_ROLES = ['partner_staff', 'partner_manager', 'director', 'managing_director', 'partner_owner'];
-  const canUseWaiterOrder = !isKitchen && !!currentUserId && STAFF_WAITER_ROLES.includes(effectiveRole);
+  const waiterOrderAccessId = isTokenMode ? link?.id : currentUserId;
+  const canUseWaiterOrder = !isKitchen && !!waiterOrderAccessId && STAFF_WAITER_ROLES.includes(effectiveRole);
 
   // NS-675 Б6.2 — Submit waiter order handler (S594 v2 — combined ССП P0 + КП P1 findings)
   // S594 v2 NOTE: created_by_user_id field inclusion CONDITIONAL on Fix 0 DevTools probe result.
@@ -3683,7 +2056,7 @@ export default function StaffOrdersMobile() {
       }
 
       showToast('Заказ принят');
-      resetWaiterDrawer();
+      discardWaiterDrawer();
       queryClient.invalidateQueries({ queryKey: ['orders', partnerId] });
       queryClient.invalidateQueries({ queryKey: ['openSessions', partnerId] });
       queryClient.invalidateQueries({ queryKey: ['partner', partnerId] }); // S594 v2 — refresh counters
@@ -3704,7 +2077,7 @@ export default function StaffOrdersMobile() {
       waiterInFlightRef.current = false;
       setWaiterSubmitting(false);
     }
-  }, [partnerId, partnerData, waiterTableId, waiterCart, waiterComment, currentUserId, sortedStages, queryClient, resetWaiterDrawer, trackOwnMutation, showToast]); // S594 v2.1 — added showToast (КП P1 (h) + ССП P2)
+  }, [partnerId, partnerData, waiterTableId, waiterCart, waiterComment, currentUserId, sortedStages, queryClient, discardWaiterDrawer, trackOwnMutation, showToast]); // S594 v2.1 — added showToast (КП P1 (h) + ССП P2)
 
   const openSessionByTableId = useMemo(() => {
     const map = {};
@@ -3878,13 +2251,31 @@ export default function StaffOrdersMobile() {
 
   const assignCounts = useMemo(() => {
     const base = applyChannels(roleFilteredOrders, selectedTypes);
-    let mine = 0, free = 0, others = 0;
+    const groups = { mine: new Set(), free: new Set(), others: new Set() };
+    const getAssignmentGroupKey = (order) => {
+      const type = order.order_type || "hall";
+      if (type === "hall") {
+        const tableId = getLinkId(order.table);
+        if (!tableId) return null;
+        const sessionId = getLinkId(order.table_session) || "no-session";
+        return `hall:${tableId}:${sessionId}`;
+      }
+      const orderId = getRecordId(order) || order.id;
+      return orderId ? `${type}:${orderId}` : null;
+    };
+
     base.forEach((o) => {
-      if (isOrderMine(o, effectiveUserId)) mine++;
-      else if (isOrderFree(o)) free++;
-      else others++;
+      const key = getAssignmentGroupKey(o);
+      if (!key) return;
+      if (isOrderMine(o, effectiveUserId)) groups.mine.add(key);
+      else if (isOrderFree(o)) groups.free.add(key);
+      else groups.others.add(key);
     });
-    return { mine, others, free };
+    return {
+      mine: groups.mine.size,
+      others: groups.others.size,
+      free: groups.free.size,
+    };
   }, [roleFilteredOrders, selectedTypes, effectiveUserId]);
 
   // Updated statusRank to support stage mode - P0-1: uses normalized stageId
@@ -4195,6 +2586,12 @@ export default function StaffOrdersMobile() {
     });
   }, [finalGroups, activeRequests, getStatusConfig]);
 
+  useEffect(() => {
+    if (isKitchen || autoExpandedInitialRef.current || v2SortedGroups.length === 0) return;
+    autoExpandedInitialRef.current = true;
+    setExpandedGroupId((prev) => prev || v2SortedGroups[0].compositeKey);
+  }, [isKitchen, v2SortedGroups]);
+
   // v2.7.0: Removed favoriteOrders/otherOrders (replaced by orderGroups)
 
   const prevDigestRef = useRef(null);
@@ -4433,6 +2830,7 @@ export default function StaffOrdersMobile() {
     setManualRefreshTs(Date.now());
     refetchOrders();
     if (!isKitchen) refetchRequests();
+    refetchOpenSessions();
   };
 
   // D1-007, D1-008, D1-009: Close table handler
@@ -4509,12 +2907,21 @@ export default function StaffOrdersMobile() {
   const assignLabels = assignFilters.map((f) => (f === "mine" ? "Мои" : f === "others" ? "Чужие" : "Свободные")).join(", ");
 
   const manualAge = manualRefreshTs ? Math.floor((Date.now() - manualRefreshTs) / 1000) : 9999;
-  const refreshLabelText = manualAge <= 2 
-    ? "Готово ✓" 
-    : pollingInterval === 0 
-      ? "Вручную" 
-      : `Авто ${pollingInterval / 1000}с`;
-  const refreshLabelColor = manualAge <= 2 ? "text-green-600" : "text-slate-400";
+  let refreshLabelText;
+  let refreshLabelColor;
+  if (manualAge <= 2) {
+    refreshLabelText = "Готово ✓";
+    refreshLabelColor = "text-green-600";
+  } else if (liveSubscriptionsReady) {
+    refreshLabelText = pollingInterval === 0 ? "Онлайн · Вручную" : "Онлайн";
+    refreshLabelColor = "text-emerald-600";
+  } else if (pollingInterval === 0) {
+    refreshLabelText = "Вручную";
+    refreshLabelColor = "text-slate-400";
+  } else {
+    refreshLabelText = `Резерв ${pollingInterval / 1000}с`;
+    refreshLabelColor = "text-amber-600";
+  }
 
   const CABINET_USER_ROLES = ['partner_owner', 'partner_manager', 'director', 'managing_director'];
   const canAccessCabinet = isTokenMode
@@ -4525,6 +2932,34 @@ export default function StaffOrdersMobile() {
   const canCloseTable = !isKitchen && 
     ['partner_manager', 'partner_staff', 'director', 'managing_director', 'partner_owner']
       .includes(effectiveRole);
+  const canMarkPaid = canCloseTable;
+
+  const handleMarkTablePaid = async ({ groupKey, orderIds }) => {
+    const ids = Array.from(new Set((orderIds || []).filter(Boolean)));
+    if (ids.length === 0) {
+      showToast("Все заказы уже оплачены");
+      return;
+    }
+
+    setMarkingPaidGroupId(groupKey || "__paid__");
+    try {
+      const result = await markOrdersPaid(ids);
+      (result?.updated || []).forEach((id) => trackOwnMutation(id, "updated"));
+      queryClient.invalidateQueries({ queryKey: ["orders", partnerId] });
+
+      if ((result?.failed || []).length > 0) {
+        showToast("Не все заказы отмечены, повторите");
+        return;
+      }
+
+      showToast("Оплачено");
+    } catch (err) {
+      console.error("[SOM] mark paid failed:", err);
+      showToast("Не удалось отметить оплату");
+    } finally {
+      setMarkingPaidGroupId(null);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-100 pb-24 font-sans">
@@ -4580,7 +3015,7 @@ export default function StaffOrdersMobile() {
               <IconToggle label="Чужие" count={assignCounts.others} selected={assignFilters.includes("others")} onClick={() => toggleAssign("others")} countAsIcon />
               <IconToggle label="Свободные" count={assignCounts.free} selected={assignFilters.includes("free")} onClick={() => toggleAssign("free")} countAsIcon />
             </div>
-            <div className="flex items-start gap-2">
+            <div className="flex items-start gap-2 pl-2 ml-1 border-l border-slate-200">
               <div className="flex flex-col items-center">
                 <button
                   type="button"
@@ -4590,7 +3025,12 @@ export default function StaffOrdersMobile() {
                 >
                   {loadingOrders ? <Loader2 className="w-5 h-5 animate-spin text-slate-400" /> : <RefreshCcw className="w-5 h-5 text-slate-600" />}
                 </button>
-                <span className={`text-[10px] mt-1 min-w-[56px] text-center ${refreshLabelColor}`}>{refreshLabelText}</span>
+                <span className={`text-[9px] italic mt-1 text-center inline-flex items-center justify-center gap-1 ${refreshLabelColor}`}>
+                  {liveSubscriptionsReady && manualAge > 2 && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                  )}
+                  {refreshLabelText}
+                </span>
               </div>
               {sortMode === "time" && (
                 <div className="flex flex-col items-center">
@@ -4720,6 +3160,7 @@ export default function StaffOrdersMobile() {
                     isKitchen={isKitchen}
                     guestsMap={guestsMap}
                     onCloseTable={null}
+                    onMarkTablePaid={null}
                   />
                 );
               })
@@ -4738,6 +3179,8 @@ export default function StaffOrdersMobile() {
                   effectiveUserId={effectiveUserId}
                   onMutate={trackOwnMutation}
                   onCloseTable={canCloseTable ? handleCloseTable : null}
+                  onMarkTablePaid={canMarkPaid ? handleMarkTablePaid : null}
+                  isMarkingPaid={markingPaidGroupId === group.compositeKey}
                   overdueMinutes={partnerData?.order_overdue_minutes}
                   notifiedOrderIds={notifiedOrderIds}
                   onClearNotified={clearNotified}
@@ -4751,6 +3194,11 @@ export default function StaffOrdersMobile() {
                   undoToast={undoToast}
                   staffName={staffName}
                   isRequestPending={updateRequestMutation.isPending}
+                  onAddDishToTable={
+                    canUseWaiterOrder && canFetch && !rateLimitHit
+                      ? openWaiterDishDrawerForTable
+                      : null
+                  }
                 />
               ))
             )}
@@ -4767,6 +3215,7 @@ export default function StaffOrdersMobile() {
         favorites={favorites}
         onToggleFavorite={toggleFavorite}
         onClearAll={clearAllFavorites}
+        getLinkId={getLinkId}
       />
       
       <ProfileSheet
@@ -4779,6 +3228,7 @@ export default function StaffOrdersMobile() {
         favoritesCount={favorites.length}
         onOpenMyTables={() => setMyTablesOpen(true)}
         onLogout={handleLogout}
+        roleLabels={ROLE_LABELS}
       />
       
       <SettingsPanel 
@@ -4791,93 +3241,37 @@ export default function StaffOrdersMobile() {
         selectedTypes={selectedTypes}
         onToggleChannel={toggleChannel}
         channelCounts={channelCounts}
+        pollingOptions={POLLING_OPTIONS}
       />
 
-      {notifOpen && (
-        <div className="fixed inset-0 z-40">
-          <button type="button" className="absolute inset-0 bg-black/30" onClick={() => setNotifOpen(false)} aria-label="Закрыть" />
-          <div className="absolute inset-x-0 bottom-0 max-h-[70vh] bg-white rounded-t-2xl shadow-xl">
-            <div className="flex items-center justify-between p-4 border-b border-slate-200">
-              <span className="font-bold text-slate-900">Уведомления</span>
-              <button type="button" onClick={() => setNotifOpen(false)} className="p-2 -m-2 text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="p-4 space-y-3">
-              <label className="flex items-center justify-between p-3 rounded-lg border border-slate-200 bg-slate-50">
-                <span className="text-sm font-medium text-slate-800">Уведомления</span>
-                <input type="checkbox" checked={notifEnabled} onChange={(e) => updateNotifPrefs({ enabled: e.target.checked })} className="h-5 w-5" />
-              </label>
-              <div className={notifEnabled ? "" : "opacity-50 pointer-events-none"}>
-                <div className="space-y-2">
-                  <label className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 bg-white">
-                    <span className="text-sm text-slate-700">Вибрация</span>
-                    <input type="checkbox" checked={!!notifPrefs.vibrate} onChange={(e) => updateNotifPrefs({ vibrate: e.target.checked })} className="h-5 w-5" />
-                  </label>
-                  <label className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 bg-white">
-                    <span className="text-sm text-slate-700">Звук</span>
-                    <input type="checkbox" checked={!!notifPrefs.sound} onChange={(e) => updateNotifPrefs({ sound: e.target.checked })} className="h-5 w-5" />
-                  </label>
-                  <div className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 bg-white">
-                    <div className="flex-1">
-                      <span className="text-sm text-slate-700">Push-уведомления</span>
-                      {notifPermission !== "granted" && <div className="text-[10px] text-slate-400">Нужно разрешение браузера</div>}
-                    </div>
-                    {notifPermission === "granted" ? (
-                      <input type="checkbox" checked={!!notifPrefs.system} onChange={(e) => updateNotifPrefs({ system: e.target.checked })} className="h-5 w-5" />
-                    ) : (
-                      <Button variant="outline" size="sm" onClick={requestNotifPermission} className="h-7 text-xs">Разрешить</Button>
-                    )}
-                  </div>
-                </div>
-                <div className="mt-3 text-[11px] text-slate-500 bg-slate-50 p-2 rounded-lg">Уведомления приходят по активным фильтрам.</div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <NotificationSheet
+        open={notifOpen}
+        onClose={() => setNotifOpen(false)}
+        notifEnabled={notifEnabled}
+        notifPrefs={notifPrefs}
+        updateNotifPrefs={updateNotifPrefs}
+        notifPermission={notifPermission}
+        requestNotifPermission={requestNotifPermission}
+      />
 
       {/* v3.6.0: Close table confirmation dialog */}
-      {closeTableConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-sm w-full p-6">
-            <h3 className="text-lg font-bold text-slate-900 mb-2">
-              {`Закрыть ${closeTableConfirm.tableName}?`}
-            </h3>
-            <p className="text-sm text-slate-600 mb-6">
-              Гости больше не смогут отправлять заказы.
-            </p>
-            <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={() => setCloseTableConfirm(null)}
-                className="flex-1 min-h-[44px] rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 active:scale-[0.98]"
-              >
-                Отмена
-              </button>
-              <button
-                type="button"
-                onClick={confirmCloseTable}
-                className="flex-1 min-h-[44px] rounded-lg bg-red-600 text-white text-sm font-semibold active:scale-[0.98]"
-              >
-                Закрыть
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <CloseTableConfirmDialog
+        confirm={closeTableConfirm}
+        onCancel={() => setCloseTableConfirm(null)}
+        onConfirm={confirmCloseTable}
+      />
 
-      {/* NS-675 Б6.2 — Waiter Order FAB (S594 v2 — canUseWaiterOrder includes currentUserId guard, see Fix 3) */}
+      {/* NS-675 Б6.2 — Waiter Order FAB (S688 #807 — token-link access-id gate) */}
       {canUseWaiterOrder && canFetch && !rateLimitHit && (
         <button
           type="button"
           data-testid="som-fab-add-order"
           onClick={() => setWaiterDrawerOpen(true)}
-          className="fixed bottom-6 left-6 z-40 w-12 h-12 rounded-full bg-amber-600 text-white text-2xl flex items-center justify-center shadow-lg active:scale-95"
+          className="fixed bottom-6 left-6 z-40 h-12 px-4 rounded-full bg-amber-600 text-white text-base font-semibold flex items-center justify-center shadow-lg active:scale-95"
           style={{ boxShadow: '0 4px 16px rgba(217,119,6,0.5)' }}
-          aria-label="Заказ за гостя"
+          aria-label="Открыть стол"
         >
-          +
+          + Стол
         </button>
       )}
 
@@ -4887,7 +3281,7 @@ export default function StaffOrdersMobile() {
           <button
             type="button"
             className="absolute inset-0 bg-black/40"
-            onClick={waiterSubmitting ? undefined : resetWaiterDrawer}
+            onClick={waiterSubmitting ? undefined : requestWaiterDrawerDismiss}
             disabled={waiterSubmitting}
             aria-label="Закрыть"
           />
@@ -4910,7 +3304,7 @@ export default function StaffOrdersMobile() {
                       : 'Проверка и отправка'}
                 </span>
               </div>
-              <button type="button" onClick={resetWaiterDrawer}
+              <button type="button" onClick={requestWaiterDrawerDismiss}
                 disabled={waiterSubmitting}
                 className="p-2 -m-2 text-slate-400 hover:text-slate-600 disabled:opacity-30" aria-label="Закрыть">
                 <X className="w-5 h-5" />
@@ -4947,16 +3341,14 @@ export default function StaffOrdersMobile() {
               {waiterStep === 2 && (
                 <>
                   {waiterDishesLoading && <div className="text-center text-sm text-slate-500 py-4">Загрузка меню…</div>}
-                  {!waiterDishesLoading && (waiterDishes || []).length === 0 && (
+                  {!waiterDishesLoading && (waiterMenuProjection.dishes || []).length === 0 && (
                     <div className="text-center text-sm text-slate-500 py-8">Нет блюд в меню</div>
                   )}
-                  {!waiterDishesLoading && (waiterDishes || []).length > 0 && (() => {
-                    const sortedCats = (waiterCategories || []).slice().sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-                    const catIds = new Set(sortedCats.map((c) => getLinkId(c.id)));
-                    const uncategorized = (waiterDishes || []).filter((d) => {
-                      const dCat = getLinkId(d.category);
-                      return !dCat || !catIds.has(dCat);
-                    });
+                  {!waiterDishesLoading && (waiterMenuProjection.dishes || []).length > 0 && (() => {
+                    const visibleCategories = filteredWaiterMenuProjection.categories || [];
+                    const uncategorizedDishes = filteredWaiterMenuProjection.uncategorizedDishes || [];
+                    const filteredDishCount = (filteredWaiterMenuProjection.dishes || []).length;
+                    const searchActive = waiterDishSearch.trim().length > 0;
                     const renderDishCard = (d) => {
                       const inCart = waiterCart.find((c) => c.dishId === d.id);
                       const qty = inCart?.quantity || 0;
@@ -4984,21 +3376,50 @@ export default function StaffOrdersMobile() {
                     };
                     return (
                       <>
-                        {sortedCats.map((cat) => {
-                          const catId = getLinkId(cat.id);
-                          const dishesInCat = (waiterDishes || []).filter((d) => getLinkId(d.category) === catId);
+                        <div className="sticky top-0 z-10 bg-white pb-2">
+                          <div className="relative">
+                            <Search className="absolute left-3 top-1/2 w-4 h-4 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                            <input
+                              ref={waiterDishSearchInputRef}
+                              type="search"
+                              value={waiterDishSearch}
+                              onChange={(e) => setWaiterDishSearch(e.target.value)}
+                              placeholder="Поиск блюда"
+                              className="w-full min-h-[44px] pl-10 pr-11 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 placeholder:text-slate-400 outline-none focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100"
+                            />
+                            {searchActive && (
+                              <button
+                                type="button"
+                                onClick={() => setWaiterDishSearch('')}
+                                className="absolute right-1 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:text-slate-600 active:scale-95"
+                                aria-label="Очистить поиск"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {searchActive && filteredDishCount === 0 && (
+                          <div className="text-center text-sm text-slate-500 py-8">
+                            <div>Ничего не найдено по «{waiterDishSearch.trim()}»</div>
+                            <div className="mt-1 text-xs text-slate-400">Проверьте написание или очистите поиск</div>
+                          </div>
+                        )}
+                        {visibleCategories.map((cat) => {
+                          const catId = getLinkId(cat.id ?? cat._id ?? cat);
+                          const dishesInCat = filteredWaiterMenuProjection.dishesByCategory.get(catId) || [];
                           if (dishesInCat.length === 0) return null;
                           return (
-                            <div key={cat.id} className="space-y-1.5">
+                            <div key={catId || cat.id} className="space-y-1.5">
                               <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider px-1 mt-2">{cat.name}</div>
                               {dishesInCat.map(renderDishCard)}
                             </div>
                           );
                         })}
-                        {uncategorized.length > 0 && (
+                        {uncategorizedDishes.length > 0 && (
                           <div className="space-y-1.5">
                             <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider px-1 mt-2">Без категории</div>
-                            {uncategorized.map(renderDishCard)}
+                            {uncategorizedDishes.map(renderDishCard)}
                           </div>
                         )}
                       </>
@@ -5040,7 +3461,7 @@ export default function StaffOrdersMobile() {
             {/* Footer CTA */}
             <div className="border-t border-slate-200 p-3 shrink-0 flex gap-2">
               {waiterStep === 1 && (
-                <button type="button" onClick={resetWaiterDrawer}
+                <button type="button" onClick={requestWaiterDrawerDismiss}
                   className="flex-1 min-h-[44px] rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 active:scale-[0.98]">
                   Отмена
                 </button>
@@ -5051,7 +3472,7 @@ export default function StaffOrdersMobile() {
                     className="flex-1 min-h-[44px] rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 active:scale-[0.98]">
                     Назад
                   </button>
-                  <button type="button" disabled={waiterCart.length === 0} onClick={() => setWaiterStep(3)}
+                  <button type="button" disabled={waiterCart.length === 0} onClick={() => { waiterDishSearchInputRef.current?.blur(); setWaiterStep(3); }}
                     className="flex-1 min-h-[44px] rounded-lg bg-indigo-600 text-white text-sm font-semibold active:scale-[0.98] disabled:opacity-40">
                     Далее ({waiterCart.length})
                   </button>
@@ -5069,6 +3490,35 @@ export default function StaffOrdersMobile() {
                   </button>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {waiterDiscardConfirmOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-xl shadow-xl max-w-sm w-full p-6">
+            <h3 className="text-lg font-bold text-slate-900 mb-2">
+              Отменить заказ?
+            </h3>
+            <p className="text-sm text-slate-600 mb-6">
+              Корзина ({waiterCartDishCount} блюд) будет очищена.
+            </p>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => setWaiterDiscardConfirmOpen(false)}
+                className="flex-1 min-h-[44px] rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 active:scale-[0.98]"
+              >
+                Нет, оставить
+              </button>
+              <button
+                type="button"
+                onClick={discardWaiterDrawer}
+                className="flex-1 min-h-[44px] rounded-lg bg-red-600 text-white text-sm font-semibold active:scale-[0.98]"
+              >
+                Да, очистить
+              </button>
             </div>
           </div>
         </div>

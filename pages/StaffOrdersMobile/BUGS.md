@@ -2,27 +2,28 @@
 
 **Page:** `pages/StaffOrdersMobile/staffordersmobile.jsx`
 **Last updated:** 2026-04-06 (Chain c05c — SOM Section Rework: lifecycle order, active/passive, dual metric, 2-step requests, staff pill, inline toast, close-blocker, bulk requests)
+**RF-7 / C-06 note (2026-05-15):** stale pre-refactor monolith line anchors were cleaned up here. Where exact old line numbers used to appear, this tracker now points to current files/functions or explicitly treats the old anchor as historical.
 
 ---
 
 ## Fixed Bugs
 
 ### SOM-KS1-P0-01 (P0) -- activeRequests filter excludes 'accepted' status
-- **Function:** activeRequests useMemo filter (line ~3310)
+- **Function:** `activeRequests` useMemo in the parent page (`pages/StaffOrdersMobile/staffordersmobile.jsx`; old `~3310` anchor was pre-RF-7 monolith)
 - **Root cause:** Filter only included `["new", "in_progress"]` — accepted requests vanished from UI, making two-step flow impossible.
 - **Fix:** Changed to `!["done", "cancelled"].includes(r.status)` — now includes accepted requests.
 - **Chain:** staffordersmobile-260406-195641-c05c
 - **Status:** 🟡 Fixed (pending test)
 
 ### SOM-KS1-P0-02 (P0) -- updateRequestMutation only passes status, loses assignee
-- **Function:** updateRequestMutation mutationFn (line ~3315)
+- **Function:** `updateRequestMutation` mutationFn in the parent page (`pages/StaffOrdersMobile/staffordersmobile.jsx`; old `~3315` anchor was pre-RF-7 monolith)
 - **Root cause:** Destructured only `{id, status}` — Accept step needed `assignee` + `assigned_at` fields.
 - **Fix:** Changed to spread all payload fields to update call.
 - **Chain:** staffordersmobile-260406-195641-c05c
 - **Status:** 🟡 Fixed (pending test)
 
 ### SOM-KS1-P0-03 (P0) -- onCloseRequest hardcodes 'done', ignores status parameter
-- **Function:** onCloseRequest prop (line ~4190)
+- **Function:** request close flow now spans parent wiring in `pages/StaffOrdersMobile/staffordersmobile.jsx` plus request actions in `components/staffOrdersMobile/cards/OrderGroupCard.jsx` (old `~4190` anchor was pre-RF-7 monolith)
 - **Root cause:** Status param from child was ignored — always sent 'done'. Accept button would incorrectly close request instead of accepting.
 - **Fix:** Changed to pass `newStatus` and `extraFields` from child component.
 - **Chain:** staffordersmobile-260406-195641-c05c
@@ -67,7 +68,7 @@
 ### SOM-S213-01 (P1) -- Batch "Выдать всё" button does not trigger undo toast
 - **Function:** OrderGroupCard, Section 2 batch button onClick handler
 - **Root cause:** The batch "Выдать всё" button called `handleBatchAction(completedOrders)` directly without building snapshots or calling `setUndoToast`. Individual per-order buttons had the correct undo pattern, but the batch button was missing it.
-- **Fix:** Replaced onClick handler to build snapshots array from completedOrders, call handleBatchAction, then call setUndoToast with snapshots/timerId/onUndo callback (same pattern as individual order buttons ~line 1951-1965).
+- **Fix:** Replaced onClick handler to build snapshots array from completedOrders, call `handleBatchAction`, then call `setUndoToast` with snapshots/timerId/onUndo callback. The same undo pattern now lives in `components/staffOrdersMobile/cards/OrderGroupCard.jsx` via `startUndoWindow()` / `setUndoToast`; old `~1951-1965` anchor was pre-RF-7 monolith.
 - **Chain:** staffordersmobile-260401-114201-9ed3
 - **Status:** 🟡 Fixed (pending test)
 
@@ -191,7 +192,7 @@
 ### BUG-SO-S61-07 (P2) -- "Стол Стол 1" double prefix REGRESSION
 - **Function:** RequestCard / OrderCard / table picker / orderGroups
 - **Root cause:** 5 locations added hardcoded `"Стол "` prefix to table names that already contain the prefix from DB. Previous fix in v2.7.2 only addressed the group header.
-- **Fix:** Added `withTablePrefix()` helper that checks `name.startsWith("Стол ")` before adding prefix. Applied to all 5 locations: RequestCard (line 714), OrderCard (line 883, 892), table picker (line 1283), orderGroups (line 2404).
+- **Fix:** Added safe table-label prefix handling across the current split locations: `components/staffOrdersMobile/cards/RequestCard.jsx` (`tableLabel`), `components/staffOrdersMobile/cards/OrderGroupCard.jsx` (`identifier` / `compactTableLabel`), and the parent page table picker in `pages/StaffOrdersMobile/staffordersmobile.jsx`. The old monolith line anchors (714 / 883 / 892 / 1283 / 2404) are now historical only.
 - **Commit:** `ece5c64`
 - **RELEASE:** `260306-01 StaffOrdersMobile RELEASE.jsx`
 - **Status:** FIXED
@@ -242,7 +243,7 @@
 - **Status:** FIXED
 
 ### SOM-S203-01 (P2) -- DollarSign icon in bill summary shows "$" text
-- **Function:** Bill section (Block E), line ~1893
+- **Function:** bill summary section now lives in `components/staffOrdersMobile/cards/OrderGroupCard.jsx` (old `~1893` anchor was pre-RF-7 monolith)
 - **Root cause:** `<DollarSign>` icon rendered as "$" glyph — looks like raw text to waiter.
 - **Fix:** Replaced with `<Receipt>` icon (already imported). One-line change.
 - **Commit:** `008189b`
@@ -250,7 +251,7 @@
 - **Status:** FIXED
 
 ### SOM-S203-02 (P3) -- Double "Стол" prefix in table card title
-- **Function:** TableGroupCard identifier, line ~1406
+- **Function:** `identifier` calculation now lives in `components/staffOrdersMobile/cards/OrderGroupCard.jsx` (`identifier` useMemo; old `~1406` anchor was pre-RF-7 monolith)
 - **Root cause:** `tableData.name` from B44 already contains "Стол 2", code prepends another "Стол " → "Стол Стол 2".
 - **Fix:** Added `startsWith('Стол')` guard before prepending prefix.
 - **Commit:** `008189b`
@@ -258,7 +259,7 @@
 - **Status:** FIXED
 
 ### SOM-S208-01 (P1) -- Inline action button missing for custom-stage orders + handleAction no-op fallback
-- **Function:** OrderCard showActionButton (line ~1141), handleAction (line ~1039)
+- **Function:** `showActionButton` and `handleAction` now live in `components/staffOrdersMobile/cards/OrderCard.jsx` (old `~1141` / `~1039` anchors were pre-RF-7 monolith)
 - **Root cause:** `showActionButton` was false when `nextStageId` and `nextStatus` were both null (custom B44 stages). `handleAction` also early-returned in the same case.
 - **Fix:** (1) Extended `showActionButton` with `|| !!(statusConfig.actionLabel && !statusConfig.isFinishStage)`. (2) Added finish-stage fallback in `handleAction`: sets `status='served'` mirroring batch path.
 - **Commit:** `008189b`
@@ -322,9 +323,9 @@
 - **Status:** FIXED
 
 ### SOM-S231-01 (P1) -- Duplicate inner card in hall-mode expanded area
-- **Function:** OrderGroupCard hall-mode expanded content (~line 2180)
+- **Function:** `components/staffOrdersMobile/cards/OrderGroupCard.jsx` hall-mode expanded content (old `~2180` anchor was pre-RF-7 monolith)
 - **Root cause:** Third instance of `rounded-xl border border-slate-200 bg-white/80` block duplicated the header (star/lock icon, table badge, zone, collapse button, summary chips, bill total) inside the expanded area.
-- **Fix:** Removed the duplicate block entirely. Legacy instances (lines 584, 1196) preserved.
+- **Fix:** Removed the duplicate expanded-area header block entirely. Old monolith line references (`584`, `1196`) are historical only after RF-7 extraction.
 - **Chain:** staffordersmobile-260407-132533-b0c8
 - **Status:** 🟡 Fixed (pending test)
 
@@ -357,14 +358,14 @@
 - **Status:** 🟡 Fixed (pending test)
 
 ### SOM-S254-01 (P1) -- Collapsed table card: identity block + status chips (#288)
-- **Function:** OrderGroupCard collapsed card header (~line 2248)
+- **Function:** `components/staffOrdersMobile/cards/OrderGroupCard.jsx` collapsed card header (old `~2248` anchor was pre-RF-7 monolith)
 - **Root cause:** Old collapsed card used flat row with ownership icon + small table badge + jump chips inline. Didn't match v13 UX spec (identity block + status chips + urgency colors).
-- **Fix:** (1) Added `getUrgencyLevel`, `URGENCY_IDENTITY_STYLE`, `SCS_CHIP_STYLES`, `SCS_SOLID_CHIP` helpers near line 383. (2) Added `scsChips`, `scsOldestActionable`, `scsUrgency`, `scsHighlightKey` computed values inside OrderGroupCard. (3) Replaced collapsed header with: 84px identity wrapper (ownership badge outside, 78×54px identity block with pastel urgency bg, 26px dark table number) + flex-wrap chips zone (Готово/Запросы/Новые with age + longest-chip solid highlight). (4) Moved jump chips from collapsed header to expanded content (top of sections). (5) Ownership badge as overlay circle (★ mine, 🔒 other as button with stopPropagation, ☆ free). (6) 3 urgency levels: calm/warning/danger (no "normal"). (7) Free table green outline affordance.
+- **Fix:** (1) Added `getUrgencyLevel`, `URGENCY_IDENTITY_STYLE`, `SCS_CHIP_STYLES`, `SCS_SOLID_CHIP` helpers inside `components/staffOrdersMobile/cards/OrderGroupCard.jsx`. (2) Added `scsChips`, `scsOldestActionable`, `scsUrgency`, `scsHighlightKey` computed values inside `OrderGroupCard`. (3) Replaced collapsed header with: 84px identity wrapper (ownership badge outside, 78×54px identity block with pastel urgency bg, 26px dark table number) + flex-wrap chips zone (Готово/Запросы/Новые with age + longest-chip solid highlight). (4) Moved jump chips from collapsed header to expanded content (top of sections). (5) Ownership badge as overlay circle (★ mine, 🔒 other as button with stopPropagation, ☆ free). (6) 3 urgency levels: calm/warning/danger (no "normal"). (7) Free table green outline affordance. Old monolith helper line anchors are historical only after RF-7 extraction.
 - **Chain:** staffordersmobile-260412-123531-7231
 - **Status:** 🟡 Fixed (pending test)
 
 ### SOM-BUG-S270-01 (P0 CRITICAL) -- Batch mutations fire N concurrent HTTP requests causing B44 429 rate limit
-- **Function:** handleOrdersAction (line ~1956), startUndoWindow.onUndo (line ~1933), bulk request bar (line ~2333), handleCloseAllOrders (line ~4132)
+- **Function:** current batch fan-out ownership is split across `components/staffOrdersMobile/cards/OrderGroupCard.jsx` (`handleOrdersAction`, `startUndoWindow`, request batch buttons) and `pages/StaffOrdersMobile/staffordersmobile.jsx` (`handleCloseAllOrders`). The old `~1956` / `~1933` / `~2333` / `~4132` anchors were pre-RF-7 monolith.
 - **Root cause:** All batch operations used `forEach(mutate)` or `Promise.all(map(update))`, firing N concurrent HTTP requests in one React tick. B44 returns 429 for >3-5 concurrent requests.
 - **Fix:** Added `runBatchSequential` helper (120ms delay between items, early break on 429). Converted all 4 fan-out sites to sequential execution. Added `__batch` flag to suppress per-item `onSettled`/`onSuccess` invalidations; single invalidation after batch. Added `batchInFlight` state for button disabled feedback. Added `onBatchCloseRequestAsync` prop for bulk request operations (keeps sync `onCloseRequest` for single-item path).
 - **Session:** S271
@@ -372,7 +373,7 @@
 - **Status:** Fixed (2026-04-14)
 
 ### SOM-BUG-S270-02 (P1) -- Close Table: table disappears from both tabs instead of moving to Completed
-- **Function:** activeOrders useMemo filter (line ~3580), closeSession (sessionHelpers.js), confirmCloseTable (line ~4143)
+- **Function:** `activeOrders` useMemo in `pages/StaffOrdersMobile/staffordersmobile.jsx`, `closeSession()` in `components/sessionHelpers.js`, and `confirmCloseTable()` in `pages/StaffOrdersMobile/staffordersmobile.jsx`
 - **Root cause:** (a) `activeOrders` filter excluded `status === 'closed'` at finish stage — closed orders never reached `filteredGroups`. (b) `closeSession` used `Promise.all` for bulk-close (rate limit risk). (c) ServiceRequests not closed on table close — `hasActiveRequest` kept table in Active tab. (d) `refetchRequests` not called after close — stale cache.
 - **Fix:** (a) Removed `o.status !== 'closed'` from finish-stage filter — shift cutoff on 3572-3574 prevents historical leakage. (b) Replaced `Promise.all` with sequential loop + 120ms delay in `closeSession`. (c) Added `tableId` param to `closeSession` — closes open ServiceRequests sequentially. (d) Added `refetchRequests()` in `confirmCloseTable` after close.
 - **Chain:** staffordersmobile-260415-161942-d5a3
@@ -380,7 +381,7 @@
 - **Status:** Fixed (2026-04-15)
 
 ### SOM-BUG-S270-03 (P2) -- updateStatusMutation missing __batch guard on onSettled
-- **Function:** updateStatusMutation onSettled (line ~1606)
+- **Function:** status-advance settle guard now lives in `components/staffOrdersMobile/cards/OrderGroupCard.jsx` (`advanceMutation.onSettled`; old `~1606` anchor was pre-RF-7 monolith)
 - **Root cause:** `onSettled` always fires `invalidateQueries(["orders"])` — no `__batch` guard (unlike `advanceMutation`). Latent issue for future batch usage.
 - **Fix:** Added `if (vars?.__batch) return;` guard to skip invalidation for batched calls.
 - **Chain:** staffordersmobile-260415-161942-d5a3
@@ -389,21 +390,21 @@
 ## Fixed — Batch B2 (S290, 2026-04-15)
 
 ### SOM-B2-FIX-B (P0) -- ServiceRequest filter by table field causes link-mismatch
-- **Function:** `closeSession()` in `sessionHelpers.js` (line 177)
+- **Function:** `closeSession()` in `components/sessionHelpers.js` (current split-file implementation; old `line 177` anchor was pre-RF-7)
 - **Root cause:** `ServiceRequest.filter({ table: tableId })` used link-field that could mismatch (ref vs id), leaving requests unclosed after close-table → table stays in Active tab.
 - **Fix:** Primary filter by `table_session: sessionId` (scoped to exact session), fallback to `table: tableId` for legacy requests.
 - **Chain:** staffordersmobile-260415-225055-2937
 - **Status:** Fixed
 
 ### SOM-B2-FIX-C1 (P1) -- activeOrders includes closed orders in finish-stage passthrough
-- **Function:** `activeOrders` useMemo (line ~3583)
+- **Function:** `activeOrders` useMemo in `pages/StaffOrdersMobile/staffordersmobile.jsx` (old `~3583` anchor was pre-RF-7 monolith)
 - **Root cause:** Finish-stage branch only excluded `cancelled`, letting `status='closed'` orders into active set after close-table.
 - **Fix:** Added `o.status !== 'closed'` to finish-stage filter.
 - **Chain:** staffordersmobile-260415-225055-2937
 - **Status:** Fixed
 
 ### SOM-B2-FIX-C2 (P1) -- handleCloseTableClick picks wrong sessionId on mixed tables
-- **Function:** `handleCloseTableClick` (line ~2164)
+- **Function:** `handleCloseTableClick` in `components/staffOrdersMobile/cards/OrderGroupCard.jsx` (old `~2164` anchor was pre-RF-7 monolith)
 - **Root cause:** `find(Boolean)` on all orders could return old closed session's ID on reopened tables.
 - **Fix:** Prefer `group.openSessionId` (from Fix A), fallback to non-closed order's session.
 - **Chain:** staffordersmobile-260415-225055-2937

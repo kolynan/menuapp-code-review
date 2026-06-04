@@ -9,12 +9,14 @@ import { base44 } from "@/api/base44Client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   Loader2,
   MapPin,
   Phone,
+  Plus,
   ShoppingBag,
   Truck,
   User,
@@ -24,6 +26,12 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { getGuestDisplayName } from "@/components/sessionHelpers";
 import { pluralizeRu as pluralRu } from "@/components/_shared/i18n/pluralizeRu";
+import {
+  buildOrderItemsStateMap,
+  getOrderRecordId,
+  loadOrderItemsForOrders,
+  ORDER_ITEM_LOAD_TIMEOUT_MS,
+} from "@/components/staffOrdersMobile/orderItemHelpers";
 
 const TYPE_THEME = {
   hall: {
@@ -66,11 +74,17 @@ const HALL_UI_TEXT = {
   readyShort: "\u0412\u044B\u0434\u0430\u0442\u044C",
   inProgress: "\u0412 \u0420\u0410\u0411\u041E\u0422\u0415",
   served: "\u0412\u042B\u0414\u0410\u041D\u041E",
+  sessionScope: "\u0417\u0410 \u0421\u0415\u0421\u0421\u0418\u042E",
+  sessionScopeInline: "\u0437\u0430 \u0441\u0435\u0441\u0441\u0438\u044E",
   bill: "\u0421\u0427\u0401\u0422",
   total: "\u0418\u0442\u043E\u0433\u043E",
   remaining: "\u041A \u043E\u043F\u043B\u0430\u0442\u0435",
   paid: "\u041E\u043F\u043B\u0430\u0447\u0435\u043D\u043E",
+  markPaid:
+    "\u041E\u0442\u043C\u0435\u0442\u0438\u0442\u044C \u043E\u043F\u043B\u0430\u0447\u0435\u043D\u043D\u044B\u043C",
+  markingPaid: "\u041E\u0442\u043C\u0435\u0447\u0430\u0435\u043C...",
   done: "\u0412\u044B\u043F\u043E\u043B\u043D\u0435\u043D\u043E",
+  stuck: "\u0417\u0430\u0441\u0442\u0440\u044F\u043B",
   accept: "\u041F\u0440\u0438\u043D\u044F\u0442\u044C",
   acceptAll: "\u041F\u0440\u0438\u043D\u044F\u0442\u044C \u0432\u0441\u0435",
   serve: "\u0412\u044B\u0434\u0430\u0442\u044C",
@@ -109,6 +123,9 @@ const HALL_UI_TEXT = {
   undo: "\u041E\u0442\u043C\u0435\u043D\u0438\u0442\u044C",
   guests: "\u0433\u043E\u0441\u0442",
   dishes: "\u0431\u043B\u044E\u0434",
+  addDish: "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0431\u043B\u044E\u0434\u043E",
+  addDishToTable:
+    "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0431\u043B\u044E\u0434\u043E \u043A \u0441\u0442\u043E\u043B\u0443",
   inProgressShort: "\u0412 \u0440\u0430\u0431\u043E\u0442\u0435",
   closeHint:
     "\u0427\u0442\u043E\u0431\u044B \u0437\u0430\u043A\u0440\u044B\u0442\u044C:",
@@ -119,108 +136,6 @@ const HALL_UI_TEXT = {
     "\u0434\u043E\u0436\u0434\u0430\u0442\u044C\u0441\u044F",
 };
 
-function getOrderItemsQueryState(result, enabled, itemsForOrder) {
-  if (!enabled) return { status: "idle", items: [] };
-  if (!result) return { status: "loading", items: [] };
-  if (result.isError) return { status: "error", items: [] };
-  if (result.isSuccess || Array.isArray(result.data)) {
-    const items = Array.isArray(itemsForOrder) ? itemsForOrder : [];
-    return { status: items.length > 0 ? "ready" : "empty", items };
-  }
-  if (result.isLoading || result.isFetching || result.isPending)
-    return { status: "loading", items: [] };
-  return { status: "empty", items: [] };
-}
-
-const ORDER_ITEM_LOAD_TIMEOUT_MS = 7000;
-
-function getOrderRecordId(order) {
-  return getLinkId(order?.id) || getLinkId(order?._id);
-}
-
-function withTimeout(promise, timeoutMs, label) {
-  let timerId;
-  const timeout = new Promise((_, reject) => {
-    timerId = setTimeout(
-      () => reject(new Error(`${label} timed out`)),
-      timeoutMs,
-    );
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timerId));
-}
-
-async function loadOrderItemsForOrders(orderIds) {
-  const ids = Array.from(new Set((orderIds || []).filter(Boolean)));
-  if (ids.length === 0) return [];
-
-  try {
-    const result = await withTimeout(
-      base44.entities.OrderItem.filter({ order: { $in: ids } }),
-      ORDER_ITEM_LOAD_TIMEOUT_MS,
-      "OrderItem grouped load",
-    );
-    if (Array.isArray(result)) return result;
-  } catch (groupedError) {
-    console.warn(
-      "[SOM] grouped OrderItem load failed; falling back to per-order load",
-      groupedError,
-    );
-  }
-
-  const results = await Promise.allSettled(
-    ids.map((orderId) =>
-      withTimeout(
-        base44.entities.OrderItem.filter({ order: orderId }),
-        ORDER_ITEM_LOAD_TIMEOUT_MS,
-        `OrderItem load ${orderId}`,
-      ),
-    ),
-  );
-  const items = [];
-  const rejected = [];
-
-  results.forEach((result) => {
-    if (result.status === "fulfilled" && Array.isArray(result.value)) {
-      items.push(...result.value);
-    } else if (result.status === "rejected") {
-      rejected.push(result.reason);
-    }
-  });
-
-  if (rejected.length === ids.length) {
-    throw rejected[0] || new Error("OrderItem load failed");
-  }
-  return items;
-}
-
-function buildOrderItemsStateMap(orders, query, enabled, timedOut = false) {
-  const itemsMap = {};
-  if (Array.isArray(query?.data)) {
-    query.data.forEach((item) => {
-      const orderId = getLinkId(item.order);
-      if (!orderId) return;
-      if (!itemsMap[orderId]) itemsMap[orderId] = [];
-      itemsMap[orderId].push(item);
-    });
-  }
-
-  const stateMap = {};
-  (orders || []).forEach((order) => {
-    const orderId = getOrderRecordId(order);
-    if (!orderId) return;
-    const state = getOrderItemsQueryState(
-      query,
-      enabled,
-      itemsMap[orderId] || [],
-    );
-    stateMap[orderId] =
-      timedOut && (state.status === "idle" || state.status === "loading")
-        ? { status: "error", items: [] }
-        : state;
-  });
-  return stateMap;
-}
-
 const HALL_CHIP_STYLES = {
   red: "bg-red-50 border-red-300 text-red-600",
   blue: "bg-blue-50 border-blue-300 text-blue-600",
@@ -228,6 +143,7 @@ const HALL_CHIP_STYLES = {
   amber: "bg-amber-50 border-amber-300 text-amber-600",
   gray: "bg-slate-100 border-slate-300 text-slate-500",
 };
+const STUCK_ORDER_THRESHOLD_MIN = 30;
 
 const TABLE_STATUS_STYLES = {
   BILL_REQUESTED: {
@@ -504,6 +420,8 @@ export default function OrderGroupCard({
   effectiveUserId,
   onMutate,
   onCloseTable,
+  onMarkTablePaid,
+  isMarkingPaid = false,
   overdueMinutes,
   notifiedOrderIds,
   onClearNotified,
@@ -517,6 +435,7 @@ export default function OrderGroupCard({
   undoToast,
   staffName,
   isRequestPending,
+  onAddDishToTable,
 }) {
   const queryClient = useQueryClient();
   const tableId = group.type === "table" ? group.id : null;
@@ -529,6 +448,12 @@ export default function OrderGroupCard({
   const style =
     TABLE_STATUS_STYLES[tableStatus] || TABLE_STATUS_STYLES.PREPARING;
   const isWaiterOpened = isWaiterOpenedTable(group);
+  const isCurrentOpenSession =
+    group.type === "table" &&
+    !!group.openSessionId &&
+    group.sessionId === group.openSessionId;
+  const currentTableSessionId =
+    group.type === "table" ? getLinkId(group.sessionId) : null;
 
   const workOrders = useMemo(
     () =>
@@ -595,10 +520,14 @@ export default function OrderGroupCard({
   });
 
   const { data: servedOrders = [] } = useQuery({
-    queryKey: ["servedOrders", group.id],
+    queryKey: ["servedOrders", group.id, currentTableSessionId],
     queryFn: () =>
-      base44.entities.Order.filter({ table: group.id, status: "served" }),
-    enabled: isExpanded && group.type === "table",
+      base44.entities.Order.filter({
+        table: group.id,
+        table_session: currentTableSessionId,
+        status: "served",
+      }),
+    enabled: isExpanded && group.type === "table" && !!currentTableSessionId,
     staleTime: 30000,
   });
 
@@ -1004,10 +933,13 @@ export default function OrderGroupCard({
     if (group.type !== "table") return null;
     const guests = {};
     let total = 0;
+    let paid = 0;
+    const unpaidOrderIds = [];
     group.orders
       .filter((order) => order.status !== "cancelled")
       .forEach((order) => {
         const gid = getLinkId(order.guest) || "__default";
+        const amount = Number(order.total_amount || 0) || 0;
         if (!guests[gid]) {
           const guest =
             gid !== "__default" && guestsMap ? guestsMap[gid] : null;
@@ -1021,9 +953,16 @@ export default function OrderGroupCard({
             total: 0,
           };
         }
-        guests[gid].total += Number(order.total_amount || 0);
-        total += Number(order.total_amount || 0);
+        guests[gid].total += amount;
+        total += amount;
+        if (order.payment_status === "paid") {
+          paid += amount;
+        } else {
+          const orderId = getOrderRecordId(order);
+          if (orderId) unpaidOrderIds.push(orderId);
+        }
       });
+    const remaining = Math.max(0, total - paid);
     return {
       guests: Object.values(guests).sort((a, b) => {
         const aMarker = Number(a.marker || Number.MAX_SAFE_INTEGER);
@@ -1032,10 +971,15 @@ export default function OrderGroupCard({
         return String(a.name || "").localeCompare(String(b.name || ""));
       }),
       total,
-      paid: 0,
-      remaining: total,
+      paid,
+      remaining,
+      unpaidOrderIds,
     };
   }, [group.orders, group.type, guestsMap]);
+  const hasUnpaidBillOrders = (billData?.unpaidOrderIds || []).length > 0;
+  const isBillFullyPaid = !!billData && billData.total > 0 && !hasUnpaidBillOrders;
+  const canMarkTablePaid =
+    !!onMarkTablePaid && isCurrentOpenSession && hasUnpaidBillOrders;
 
   const countRows = useCallback((rows, fallback) => {
     const count = rows.filter((row) => !row.loading).length;
@@ -1189,6 +1133,11 @@ export default function OrderGroupCard({
         .map(({ sid, orders, cfg }) => {
           const rows = buildHallRows(orders);
           const actionMeta = getOrderActionMeta(orders[0]);
+          const ageMin =
+            getOldestAgeMinutes(
+              orders,
+              (order) => order.assigned_at || order.created_date,
+            ) || 0;
           return {
             sid,
             orders,
@@ -1196,10 +1145,12 @@ export default function OrderGroupCard({
             rowCount: countRows(rows, orders.length),
             label: sid === "__null__" ? HALL_UI_TEXT.inProgress : cfg.label,
             bulkLabel: actionMeta.bulkLabel,
+            ageMin,
+            hasStuck: ageMin >= STUCK_ORDER_THRESHOLD_MIN,
           };
         })
         .filter((section) => section.orders.length > 0),
-    [buildHallRows, countRows, getOrderActionMeta, subGroups],
+    [buildHallRows, countRows, getOldestAgeMinutes, getOrderActionMeta, subGroups],
   );
 
   const jumpChips = [
@@ -1310,6 +1261,23 @@ export default function OrderGroupCard({
   }, [scsChips]);
 
   const scsUrgency = getUrgencyLevel(scsOldestActionable);
+
+  // #821c: anchor = assigned_at || created_date because stage_entered_at
+  // is not in the B6.1 Order schema. This is an order/assignment-age cue,
+  // not a true per-stage timer; ready-stage edge cases need a schema follow-up.
+  const inProgressAgeMin = useMemo(() => {
+    return (
+      getOldestAgeMinutes(
+        inProgressOrders,
+        (order) => order.assigned_at || order.created_date,
+      ) || 0
+    );
+  }, [getOldestAgeMinutes, inProgressOrders]);
+  const inProgressAgeLabel =
+    inProgressOrders.length > 0 ? formatCompactMinutes(inProgressAgeMin) : null;
+  const hasStuckInProgress =
+    inProgressOrders.length > 0 &&
+    inProgressAgeMin >= STUCK_ORDER_THRESHOLD_MIN;
 
   const scsHighlightKey = useMemo(() => {
     const actionable = scsChips.filter((c) => c.isActionable && c.ageMin > 0);
@@ -1876,6 +1844,18 @@ export default function OrderGroupCard({
                     {HALL_UI_TEXT.noActions}
                   </span>
                 )}
+                {inProgressAgeLabel && (
+                  <span className="inline-flex h-[26px] items-center gap-1 rounded-[13px] bg-slate-100 px-2 text-xs font-medium text-slate-500">
+                    <Clock className="h-3 w-3" />
+                    {inProgressAgeLabel}
+                  </span>
+                )}
+                {!isExpanded && hasStuckInProgress && (
+                  <Badge className="inline-flex h-[26px] items-center rounded-[13px] border border-amber-200 bg-amber-100 px-2 text-[11px] font-semibold text-amber-800 shadow-none">
+                    <Clock className="mr-1 h-3 w-3" />
+                    {HALL_UI_TEXT.stuck}
+                  </Badge>
+                )}
               </div>
               {isExpanded && (
                 <span className="text-xs font-semibold text-slate-500 shrink-0 self-start">
@@ -2116,7 +2096,7 @@ export default function OrderGroupCard({
                   <div ref={newSectionRef}>
                     <div className="flex items-center justify-between gap-3 mb-2">
                       <div className="text-[11px] font-bold uppercase tracking-wider text-blue-600">
-                        <span className="bg-blue-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.new} (${uniqueGuests(newOrders)} ${pluralRu(uniqueGuests(newOrders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${countRows(newRows, newOrders.length)} ${pluralRu(countRows(newRows, newOrders.length), "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")})`}</span>
+                        <span className="bg-blue-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.new} ${HALL_UI_TEXT.sessionScope} (${uniqueGuests(newOrders)} ${pluralRu(uniqueGuests(newOrders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${countRows(newRows, newOrders.length)} ${pluralRu(countRows(newRows, newOrders.length), "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")})`}</span>
                       </div>
                       <ChevronDown className="w-4 h-4 text-slate-400" />
                     </div>
@@ -2159,7 +2139,18 @@ export default function OrderGroupCard({
                           <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600">
                             {section.label}
                           </span>
-                          <span className="text-[11px] text-slate-400">{`\u00B7 ${uniqueGuests(section.orders)} ${pluralRu(uniqueGuests(section.orders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${section.rowCount} ${pluralRu(section.rowCount, "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")}`}</span>
+                          <span className="text-[11px] text-slate-400">{`\u00B7 ${HALL_UI_TEXT.sessionScopeInline} \u00B7 ${uniqueGuests(section.orders)} ${pluralRu(uniqueGuests(section.orders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${section.rowCount} ${pluralRu(section.rowCount, "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")}`}</span>
+                          {section.ageMin > 0 && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${section.hasStuck ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-500"}`}
+                            >
+                              <Clock className="h-3 w-3" />
+                              {formatCompactMinutes(section.ageMin)}
+                              {section.hasStuck && (
+                                <span>{HALL_UI_TEXT.stuck}</span>
+                              )}
+                            </span>
+                          )}
                         </div>
                         <ChevronDown
                           className={`w-4 h-4 text-slate-400 opacity-60 transition-transform ${isSubExpanded ? "rotate-180" : ""}`}
@@ -2191,7 +2182,7 @@ export default function OrderGroupCard({
                   <div ref={readySectionRef}>
                     <div className="flex items-center justify-between gap-3 mb-2">
                       <div className="text-[11px] font-bold uppercase tracking-wider text-green-600">
-                        <span className="bg-green-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.ready} (${uniqueGuests(readyOrders)} ${pluralRu(uniqueGuests(readyOrders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${countRows(readyRows, readyOrders.length)} ${pluralRu(countRows(readyRows, readyOrders.length), "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")})`}</span>
+                        <span className="bg-green-50 rounded-md px-2 py-0.5">{`${HALL_UI_TEXT.ready} ${HALL_UI_TEXT.sessionScope} (${uniqueGuests(readyOrders)} ${pluralRu(uniqueGuests(readyOrders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${countRows(readyRows, readyOrders.length)} ${pluralRu(countRows(readyRows, readyOrders.length), "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")})`}</span>
                       </div>
                       <ChevronDown className="w-4 h-4 text-slate-400" />
                     </div>
@@ -2214,7 +2205,7 @@ export default function OrderGroupCard({
                       onClick={() => setServedExpanded((prev) => !prev)}
                       className="mb-2 flex w-full items-center justify-between text-left"
                     >
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 opacity-60">{`${HALL_UI_TEXT.served} (${uniqueGuests(servedOrders)} ${pluralRu(uniqueGuests(servedOrders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${countRows(servedRows, servedOrders.length)} ${pluralRu(countRows(servedRows, servedOrders.length), "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")})`}</span>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 opacity-60">{`${HALL_UI_TEXT.served} ${HALL_UI_TEXT.sessionScope} (${uniqueGuests(servedOrders)} ${pluralRu(uniqueGuests(servedOrders), "\u0433\u043E\u0441\u0442\u044C", "\u0433\u043E\u0441\u0442\u044F", "\u0433\u043E\u0441\u0442\u0435\u0439")} \u00B7 ${countRows(servedRows, servedOrders.length)} ${pluralRu(countRows(servedRows, servedOrders.length), "\u0431\u043B\u044E\u0434\u043E", "\u0431\u043B\u044E\u0434\u0430", "\u0431\u043B\u044E\u0434")})`}</span>
                       <span className="text-xs font-medium text-slate-400">
                         {servedExpanded ? HALL_UI_TEXT.hide : HALL_UI_TEXT.show}
                       </span>
@@ -2224,6 +2215,24 @@ export default function OrderGroupCard({
                         {renderHallRows(servedRows, "slate", true)}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {onAddDishToTable && isCurrentOpenSession && (
+                  <div className="pt-2 border-t border-slate-200">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onAddDishToTable(group.id);
+                      }}
+                      className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-800 shadow-sm active:scale-[0.99]"
+                      aria-label={HALL_UI_TEXT.addDishToTable}
+                      title={HALL_UI_TEXT.addDishToTable}
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>{HALL_UI_TEXT.addDishToTable}</span>
+                    </button>
                   </div>
                 )}
 
@@ -2280,6 +2289,37 @@ export default function OrderGroupCard({
                           </div>
                         </div>
                       </div>
+                    )}
+                    {isCurrentOpenSession && isBillFullyPaid && (
+                      <div className="mt-3 flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700">
+                        <CheckCircle2 className="h-4 w-4" />
+                        <span>{HALL_UI_TEXT.paid}</span>
+                      </div>
+                    )}
+                    {canMarkTablePaid && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onMarkTablePaid({
+                            groupKey: group.compositeKey,
+                            orderIds: billData.unpaidOrderIds,
+                          });
+                        }}
+                        disabled={isMarkingPaid}
+                        className={`mt-3 flex w-full min-h-[44px] items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-semibold shadow-sm active:scale-[0.99] ${isMarkingPaid ? "border-slate-200 bg-slate-100 text-slate-400 cursor-wait" : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"}`}
+                      >
+                        {isMarkingPaid ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-4 w-4" />
+                        )}
+                        <span>
+                          {isMarkingPaid
+                            ? HALL_UI_TEXT.markingPaid
+                            : HALL_UI_TEXT.markPaid}
+                        </span>
+                      </button>
                     )}
                   </div>
                 )}
