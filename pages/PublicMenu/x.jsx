@@ -30,18 +30,13 @@ import {
   ChevronUp,
   Image as ImageIcon,
   Loader2,
-  MapPin,
   Minus,
   Plus,
   RefreshCw,
   ShoppingCart,
   X as XIcon,
   XCircle,
-  Globe,
   Phone,
-  Mail,
-  MessageCircle,
-  Link as LinkIcon,
   Store,
   Package,
   Truck,
@@ -123,6 +118,17 @@ import { useTableSession } from "@/components/publicMenu/refactor/hooks/useTable
 // §Final Synth Bundle 2.
 import { generateShortCode } from "@/components/_shared/utils/generateShortCode";
 import { useMenuData, useCategories } from "@/components/_shared/hooks/useMenuCatalog";
+import {
+  isDishArchived,
+  getCleanDescription,
+  looksLikePartnerId,
+  isRateLimitError,
+  shouldRetry,
+  isSafeUrl,
+  getBillCooldownKey,
+  getLinkId,
+  formatOrderTime,
+} from "@/components/publicMenu/refactor/helpers/publicMenuHelpers";
 // featureFlags — inlined here (legacy, RF-2 era). B44 supports new files in src/ since S612 verify.
 // Migration to import from "@/components/_shared/featureFlags" planned in RF-3 sprint.
 const isFeatureEnabled = (partner, flag) => partner ? partner[`${flag}_enabled`] === true : false;
@@ -130,50 +136,6 @@ const isFeatureEnabled = (partner, flag) => partner ? partner[`${flag}_enabled`]
 // ============================================================
 // CONSTANTS & HELPERS
 // ============================================================
-
-const isDishArchived = (dish) =>
-  !!dish?.description && dish.description.toLowerCase().includes(":::archived:::");
-
-const getCleanDescription = (desc) =>
-  desc ? desc.replace(/:::archived:::/gi, "").trim() : "";
-
-const looksLikePartnerId = (value) =>
-  /^[0-9a-f]{24}$/i.test(String(value || "").trim());
-
-// P0-5: Rate limit detection
-const isRateLimitError = (err) => {
-  const msg = (err?.message || "").toLowerCase();
-  return msg.includes("rate limit") || msg.includes("429");
-};
-
-const shouldRetry = (count, err) => !isRateLimitError(err) && count < 2;
-
-// P1-1: XSS protection for contact URLs
-const isSafeUrl = (url) => {
-  if (!url) return false;
-  const allowed = ['http:', 'https:', 'tel:', 'mailto:', 'whatsapp:'];
-  try {
-    const parsed = new URL(url, window.location.origin);
-    return allowed.includes(parsed.protocol);
-  } catch {
-    return false;
-  }
-};
-
-function getContactIcon(type) {
-  const map = {
-    phone: Phone,
-    whatsapp: MessageCircle,
-    instagram: LinkIcon,
-    facebook: LinkIcon,
-    tiktok: LinkIcon,
-    website: Globe,
-    email: Mail,
-    map: MapPin,
-    custom: LinkIcon,
-  };
-  return map[type] || LinkIcon;
-}
 
 // Cart persistence helpers
 // BUG-PM-005: Cart persistence with 4h TTL
@@ -291,8 +253,6 @@ const MANUAL_SCROLL_LOCK_MS = 800;
 const BILL_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 
 // Bill request cooldown helpers
-const getBillCooldownKey = (tableId) => `menuapp_bill_requested_${tableId}`;
-
 const isBillOnCooldown = (tableId) => {
   try {
     const key = getBillCooldownKey(tableId);
@@ -1423,33 +1383,6 @@ function OrderStatusScreen({ token, partnerId: knownPartnerId, onBackToMenu, t }
    TABLE CODE VERIFICATION HELPERS (simplified)
    P0-3: Only use Table.code for verification
    ============================================================ */
-
-// Extract digits only from any value
-const digits = (v) => String(v || "").replace(/\D/g, "");
-
-// Normalize link fields from Base44 (CODE-026)
-function getLinkId(field) {
-  if (field == null) return null;
-  if (typeof field === "string" || typeof field === "number") return String(field);
-  if (typeof field === "object") {
-    const v = field.id ?? field._id ?? field.value ?? null;
-    if (typeof v === "string" || typeof v === "number") return String(v);
-    if (v && typeof v === "object") {
-      const vv = v.id ?? v._id ?? null;
-      if (typeof vv === "string" || typeof vv === "number") return String(vv);
-    }
-  }
-  return null;
-}
-
-// Helper: format order creation time (handles created_at or created_date)
-function formatOrderTime(order) {
-  const ts = order?.created_at || order?.created_date || order?.createdAt || null;
-  if (!ts) return "";
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-}
 
 export default function X() {
   const { lang, setLang, t: rawT } = useI18n();
