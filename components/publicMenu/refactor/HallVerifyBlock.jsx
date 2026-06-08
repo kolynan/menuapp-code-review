@@ -94,7 +94,7 @@ export default function HallVerifyBlock({
               </div>
 
               <Input
-                ref__={codeInputRef}
+                ref={codeInputRef}
                 type="text"
                 inputMode="numeric"
                 maxLength={tableCodeLength}

@@ -38,7 +38,7 @@ export default function PublicMenuHeader({
       {partner.address && (
         mapLink && isSafeUrl(mapLink.url) ? (
           <a
-            href__={mapLink.url}
+            href={mapLink.url}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center justify-center gap-1 text-slate-500 mt-1 text-sm hover:text-indigo-600 hover:underline transition-colors"

@@ -21,7 +21,7 @@ export default function CategoryChips({
       <div className="max-w-2xl mx-auto px-4">
         <div className="category-chips-scroll flex gap-2 overflow-x-auto snap-x pb-1">
           <button
-            ref__={(el) => (chipRefs.current.all = el)}
+            ref={(el) => (chipRefs.current.all = el)}
             onClick={() => onCategoryClick("all")}
             className={`snap-start flex-shrink-0 px-3 py-2.5 rounded-full text-sm font-medium border transition-all ${
               activeCategoryKey === "all"
@@ -36,7 +36,7 @@ export default function CategoryChips({
           {sortedCategories.map((cat) => (
             <button
               key={cat.id}
-              ref__={(el) => (chipRefs.current[cat.id] = el)}
+              ref={(el) => (chipRefs.current[cat.id] = el)}
               onClick={() => onCategoryClick(cat.id)}
               className={`snap-start flex-shrink-0 px-3 py-2.5 rounded-full text-sm font-medium border transition-all ${
                 activeCategoryKey === cat.id
